@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("不能同时指定位置提示词和 --prompt 文件")
     mode = resolve_mode(args)
     root = Path(args.root or script_dir()).resolve()
-    archived = archive_previous_run(root)
+    log_root = script_dir()
+    archived = archive_previous_run(root, log_root=log_root)
     try:
         agent = create_agent(
             root=root,
@@ -142,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         if archived:
             print(f"上一份模型日志 {archived.name}，截图 screenshots/{archived.stem}/")
         if args.log_model:
-            print(f"模型日志 {agent.root / 'logs' / 'model.log'}")
+            print(f"模型日志 {log_root / 'logs' / 'model.log'}")
             print(f"截图目录 {agent.root / 'screenshots' / 'model'}")
         if args.resume:
             print(agent.load_session())

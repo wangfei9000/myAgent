@@ -8,12 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import browser, skill_exec, subagent, workspace
+from . import browser, java_code, skill_exec, subagent, workspace
 from .config import (
     MAX_TOOL_CHARS,
     PERMISSION_MODES,
     READ_ONLY_TOOLS,
     provider_by_id,
+    script_dir,
 )
 from .mcp import McpManager, PLAYWRIGHT_RESULT_CHARS
 from .model import OpenAIClient
@@ -210,6 +211,18 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
             skill_names = [str(part).strip() for part in skill if str(part).strip()]
         else:
             skill_names = []
+        # java_code 由运行时编排：列文件 → 逐文件独立调用模型 → 整份报告综合分析。
+        if "java_code" in skill_names:
+            if len(skill_names) > 1:
+                raise ValueError("java_code 需要单独执行，不能与其它 --skill 组合")
+            try:
+                final = java_code.run_pipeline(self, user_text)
+            except Exception as exc:
+                self._write_java_code_report(user_text, "流水线失败", exc)
+                raise
+            if self.save_session and self.depth == 0:
+                self._write_session()
+            return final
         if skill_names:
             self.refresh_skills()
             loaded_parts = []
@@ -229,7 +242,11 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
         tool_nudges = 0
         for round_index in range(1, self.max_rounds + 1):
             self.emit(f"[第 {round_index} 轮] 正在请求模型...")
-            turn = self.client.complete(self._request_messages(), self.tool_schemas())
+            try:
+                turn = self.client.complete(self._request_messages(), self.tool_schemas())
+            except Exception as exc:
+                self._write_failure_report(user_text, skill_names, exc)
+                raise
             assistant: dict[str, Any] = {"role": "assistant", "content": turn.content or ""}
             if turn.tool_calls:
                 assistant["tool_calls"] = [
@@ -310,6 +327,87 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
             "messages": self.history,
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _write_failure_report(
+        self, user_text: str, skill_names: list[str], error: Exception
+    ) -> None:
+        """模型中断时保留已经完成的工具结果，避免分析任务完全丢失。"""
+        path = self.root / "exports" / "model_failure.md"
+        calls: dict[str, tuple[str, str]] = {}
+        completed: list[str] = []
+        for message in self.history:
+            if message.get("role") == "assistant":
+                for call in message.get("tool_calls") or []:
+                    function = call.get("function") or {}
+                    calls[str(call.get("id") or "")] = (
+                        str(function.get("name") or "未知工具"),
+                        str(function.get("arguments") or "{}"),
+                    )
+            elif message.get("role") == "tool":
+                call_id = str(message.get("tool_call_id") or "")
+                name, arguments = calls.get(call_id, ("未知工具", "{}"))
+                result = str(message.get("content") or "")
+                if name == "read_file":
+                    result = result.splitlines()[0] if result else "（无返回内容）"
+                else:
+                    result = clip(result, 1000)
+                completed.append(
+                    f"- `{name}` `{arguments}`\n  - 结果：{result.replace(chr(10), ' ')}"
+                )
+
+        section = "\n".join(
+            [
+                "# Agent 执行中断记录",
+                "",
+                "## 执行状态",
+                "- 状态：模型请求失败，分析未完成。",
+                f"- 原始任务：{user_text}",
+                f"- 错误：`{type(error).__name__}: {error}`",
+                "",
+                "## 已完成的工具结果",
+                *(completed or ["- 模型在调用任何工具前中断。"]),
+                "",
+                "## 后续处理",
+                "模型服务恢复后，可重新运行同一任务；本文件仅保留中断前已获得的原始证据，不把它们当作完整分析结论。",
+            ]
+        )
+        try:
+            if path.is_file():
+                existing = path.read_text(encoding="utf-8").rstrip()
+                section = f"{existing}\n\n---\n\n{section}"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(section + "\n", encoding="utf-8")
+            self.emit(f"模型请求失败，已保留中断报告：{path.relative_to(self.root)}")
+        except OSError as report_error:
+            self.emit(f"模型请求失败，且无法写入中断报告：{report_error}")
+
+    def _write_java_code_report(
+        self, user_text: str, status: str, error: Exception | None = None
+    ) -> None:
+        """流水线异常时，把失败状态追加到工作区与运行时 exports 报告。"""
+        lines = [
+            "## 运行记录",
+            f"- 状态：{status}",
+            f"- 原始任务：{user_text}",
+        ]
+        if error is not None:
+            lines.append(f"- 错误：`{type(error).__name__}: {error}`")
+        section = "\n".join(lines)
+        for path in (
+            java_code.report_path(self.root),
+            script_dir() / "exports" / java_code.report_name(self.root),
+        ):
+            try:
+                if path.is_file():
+                    existing = path.read_text(encoding="utf-8").rstrip()
+                    text = f"{existing}\n\n---\n\n{section}\n"
+                else:
+                    text = f"# Java/Groovy 代码分析\n\n{section}\n"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                self.emit(f"已保留 java_code 失败记录：{path}")
+            except OSError as report_error:
+                self.emit(f"无法写入 java_code 失败记录：{report_error}")
 
     def load_session(self) -> str:
         path = self.root / "sessions" / "latest.json"
@@ -461,7 +559,8 @@ def create_agent(
     if client is None:
         log_path = None
         if log_model:
-            log_path = root_path / "logs" / "model.log"
+            # 模型日志属于运行时本身；--root 只切换 Agent 的工作区，不能把日志写入目标项目。
+            log_path = script_dir() / "logs" / "model.log"
         provider = provider_by_id(model)
         client = OpenAIClient(
             base_url=base_url or provider["base_url"],

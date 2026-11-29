@@ -34,9 +34,9 @@ python -m agent_runtime.cli --log-model --max-rounds 40 --skill oem3_page '先�
 | `--timeout` | `300` | 单次模型请求最长等待秒数 |
 | `--root` | HTTP 默认 `exports` | Agent 的工作区。命令行不传时仍是项目根目录 |
 | `--no-mcp` | 关闭 | 不连接 MCP |
-| `--log-model` | 关闭 | 把发给模型和模型返回的文字写入 `logs/model.log` |
+| `--log-model` | 关闭 | 把发给模型和模型返回的文字写入 myAgent 的 `logs/model.log`（不受 `--root` 影响） |
 
-进程里只有一个 Agent。`/api/chat` 会串行执行，历史在进程内累积。启动时如果已有 `logs/model.log`，会把它和 `screenshots/model/` 归档成带序号的上一轮记录。
+进程里只有一个 Agent。`/api/chat` 会串行执行，历史在进程内累积。启动时如果 myAgent 的 `logs/model.log` 已存在，会把它和工作区的 `screenshots/model/` 归档成带序号的上一轮记录；`--root` 只改变 Agent 工作区，模型日志始终留在 myAgent。
 
 终端对话仍可用：
 
@@ -119,7 +119,7 @@ Shell 不允许管道、重定向、命令替换，也不允许 `sudo`、`rm` �
 
 每次对话会按问题检索最多 3 个相关技能，只把名称和说明放进上下文。需要完整步骤时，模型再调用 `skill`。
 
-当前项目里有：`project_brief`、`code_review`、`browser`、`shell_script`、`rag_lookup`、`oem3_page`、`docx`、`pdf`、`xlsx`、`pg_query`。各技能的用法见文末。
+当前项目里有：`project_brief`、`code_review`、`code_analysis`、`browser`、`shell_script`、`rag_lookup`、`oem3_page`、`docx`、`pdf`、`xlsx`、`pg_query`。各技能的用法见文末。
 
 自定义子 Agent 放在工作区的 `agents/*.md`，或用户技能目录旁边的 `agents/*.md`。`explore`、`plan`、`general` 这三个名字保留给内置类型。
 
@@ -205,6 +205,22 @@ python -m agent_runtime.cli --plan --skill project_brief "这个项目在做什�
 
 ```bash
 python -m agent_runtime.cli --plan --skill code_review "看一下 agent_runtime/workspace.py"
+```
+
+### code_analysis
+
+按用户指定的代码目录梳理架构、入口、模块职责与调用链，并把完整报告写成 Markdown。分析过程只用 `list_files`、`grep_search`、`read_file` 和只读的 `agent(explore)`，不改业务源码；最后用 `write_file` 落盘，对话里只回路径和摘要。需要能写文件（`default` 或 `accept-edits`），不要用 `--plan`。
+
+必须先明确分析对象（目录、子路径或符号）。没给目标时会先追问，不会默认分析当前工作区，也不会把 myAgent 本身当成目标（除非你明确要求）。工具只能读工作区内路径；要分析别的项目时，用 `--root` 把工作区指过去（myAgent 自带的 `skills/` 仍会加载）。
+
+默认写入 `exports/code_analysis.md`，或 `exports/code_analysis-<主题>.md`；报告里会写明分析对象路径和带行号的证据。找 bug 用 `code_review`，三句话简介用 `project_brief`。
+
+```bash
+# 分析工作区内的某个目录
+python -m agent_runtime.cli --skill code_analysis "分析 src/api 的请求入口与调用链"
+
+# 分析别的项目：把工作区指到目标代码目录
+python -m agent_runtime.cli --root /path/to/other/project --skill code_analysis "分析整体架构"
 ```
 
 ### browser

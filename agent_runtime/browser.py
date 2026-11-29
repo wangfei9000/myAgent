@@ -66,9 +66,9 @@ def screenshot_filename(seq: int, url: str, directory: str = "screenshots/model"
     return f"{directory}/{seq:03d}-{slug}.png"
 
 
-def archive_previous_run(root: Path) -> Path | None:
-    """启动时把上一份 logs/model.log 改名为 logs/N.log，截图目录改成 screenshots/N。"""
-    logs = root / "logs"
+def archive_previous_run(root: Path, *, log_root: Path | None = None) -> Path | None:
+    """归档模型日志；截图仍使用工作区目录，日志可固定到运行时目录。"""
+    logs = (log_root or root) / "logs"
     current = logs / "model.log"
     if not current.is_file():
         return None
