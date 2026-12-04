@@ -28,17 +28,6 @@ def resolve_inside(agent, raw: str) -> Path:
 def authorize_shell(command: str) -> str | None:
     if not command.strip():
         return "工具参数错误：缺少 command"
-    if re.search(r"[|&;<>`\n]|\$\(", command):
-        return "权限拒绝：只允许单条命令，不能使用管道、重定向或命令替换"
-    try:
-        argv = shlex.split(command)
-    except ValueError as exc:
-        return f"工具参数错误：{exc}"
-    if not argv:
-        return "工具参数错误：缺少 command"
-    program = Path(argv[0]).name
-    if program in {"bash", "sh", "zsh", "dash"} and "-c" in argv:
-        return "权限拒绝：不能通过 shell -c 绕过命令检查"
     denied = {
         "sudo",
         "rm",
@@ -53,8 +42,20 @@ def authorize_shell(command: str) -> str | None:
         "killall",
         "diskutil",
     }
-    if program in denied:
-        return f"权限拒绝：禁止执行 {program}"
+    # 允许管道、重定向、heredoc、换行；仍按命令段检查危险程序。
+    for segment in re.split(r"(?:&&|\|\||[|&;])+", command):
+        segment = segment.strip()
+        if not segment:
+            continue
+        try:
+            argv = shlex.split(segment, posix=True)
+        except ValueError:
+            argv = segment.split()
+        if not argv:
+            continue
+        program = Path(argv[0]).name
+        if program in denied:
+            return f"权限拒绝：禁止执行 {program}"
     return None
 
 def read_file(agent, args: dict[str, Any]) -> str:
@@ -162,9 +163,9 @@ def run_shell(agent, args: dict[str, Any]) -> str:
     denied = authorize_shell(command)
     if denied:
         return denied
-    argv = shlex.split(command)
     completed = subprocess.run(
-        argv,
+        command,
+        shell=True,
         cwd=agent.root,
         capture_output=True,
         text=True,

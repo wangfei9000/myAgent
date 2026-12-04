@@ -184,7 +184,7 @@ class Agent:
 权限模式：{self.permission_mode}
 - plan：只能读文件、检索和查看技能
 - default：可以修改工作区内文件，不能执行 Shell
-- accept-edits：可以修改工作区内文件，并执行不含管道和危险程序的单条命令
+- accept-edits：可以修改工作区内文件，并执行 Shell（可用管道/重定向/heredoc，仍禁止 sudo、rm 等危险程序）
 
 规则：
 - 涉及当前工作区的事实时先读文件或搜索，不要凭空编造。
@@ -485,7 +485,7 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
             ),
             Tool(
                 "run_shell",
-                "在工作区执行单条命令。不能使用管道、重定向、sudo、rm。仅 accept-edits 可用。",
+                "在工作区执行 Shell 命令。可用管道、重定向、heredoc；禁止 sudo、rm 等危险程序。仅 accept-edits 可用。",
                 {
                     "type": "object",
                     "properties": {"command": {"type": "string"}},

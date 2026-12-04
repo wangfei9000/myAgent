@@ -35,7 +35,7 @@ PROVIDERS = (
         "label": "deepseek-flash",
         "base_url": "https://api.deepseek.com",
         "model": "deepseek-flash",
-        "api_key": "sk-5c9ecce2ae9846af9cb302baae22d54d",
+        "api_key": "sk-fa7313c3d0094e108876ef27dc9e3b0f",
     },
     {
         "id": "ollama",
