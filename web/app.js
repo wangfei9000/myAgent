@@ -3,33 +3,49 @@ const taskForm = document.querySelector("#task-form");
 const startButton = document.querySelector("#start");
 const resetButton = document.querySelector("#reset");
 const statusNode = document.querySelector("#status");
-const logNode = document.querySelector("#log");
-const filesNode = document.querySelector("#files");
-const crumbsNode = document.querySelector("#crumbs");
+const skillList = document.querySelector("#skill-list");
+const runLogs = document.querySelector("#run-logs");
 const planHint = document.querySelector("#plan-hint");
+const activeModel = document.querySelector("#active-model");
+const activeDatabase = document.querySelector("#active-database");
 const pageTitle = document.querySelector("#page-title");
 const crumbPage = document.querySelector("#crumb-page");
 const settingsForm = document.querySelector("#settings-form");
-const providerSelect = document.querySelector("#provider");
+const providerList = document.querySelector("#provider-list");
+const modelCount = document.querySelector("#model-count");
+const modelFacts = document.querySelector("#model-facts");
+const detailState = document.querySelector("#detail-state");
 const roundsInput = document.querySelector("#max-rounds");
 const permissionSelect = document.querySelector("#permission");
 const timeoutInput = document.querySelector("#timeout");
 const saveButton = document.querySelector("#save-settings");
+const testButton = document.querySelector("#test-model");
 const settingsNote = document.querySelector("#settings-note");
-const preview = document.querySelector("#preview");
-const previewImage = document.querySelector("#preview-image");
+const probeResult = document.querySelector("#probe-result");
+const databaseList = document.querySelector("#database-list");
+const databaseForm = document.querySelector("#database-form");
+const databaseName = document.querySelector("#database-name");
+const databaseUrl = document.querySelector("#database-url");
+const addDatabaseButton = document.querySelector("#add-database");
+const saveDatabaseButton = document.querySelector("#save-database");
+const removeDatabaseButton = document.querySelector("#remove-database");
+const databaseNote = document.querySelector("#database-note");
 
 const views = {
-  database: document.querySelector("#view-database"),
+  task: document.querySelector("#view-task"),
   settings: document.querySelector("#view-settings"),
 };
-const titles = { database: "数据库", settings: "设置" };
+const titles = { task: "任务", settings: "设置" };
 
 let stream = null;
 let stickToBottom = true;
-let currentDir = "";
+let activePanel = null;
 let settings = null;
-let wasRunning = false;
+let selectedId = "";
+const probeState = {};
+let databaseItems = [];
+let databaseIndex = -1;
+let savedDatabaseActive = "";
 
 function setStatus(text, kind) {
   statusNode.textContent = text;
@@ -43,7 +59,7 @@ async function readJson(response) {
 }
 
 function showView(name) {
-  const view = views[name] ? name : "database";
+  const view = views[name] ? name : "task";
   for (const [key, node] of Object.entries(views)) {
     node.hidden = key !== view;
   }
@@ -58,164 +74,305 @@ function showView(name) {
   if (location.hash !== "#" + view) history.replaceState(null, "", "#" + view);
 }
 
-function icon(kind) {
-  const paths = {
-    dir: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5v-10Z"/>',
-    pdf: '<path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v6h6"/><path d="M8 17v-4h2a1.5 1.5 0 0 1 0 3H8"/><path d="M13 13v4"/><path d="M16 13h2.2a1 1 0 0 1 0 2H16"/>',
-    doc: '<path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h6"/>',
-    sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 3v18"/>',
-    code: '<path d="m8 8-4 4 4 4"/><path d="m16 8 4 4-4 4"/><path d="m13 6-2 12"/>',
-    sql: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
-    text: '<path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v6h6M8 13h8M8 17h8"/>',
-    archive: '<path d="M4 7h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z"/><path d="M4 7l2-3h12l2 3M12 11v6M10 14h4"/>',
-    file: '<path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v6h6"/>',
-  };
-  const colors = {
-    dir: "#2563eb",
-    pdf: "#dc2626",
-    doc: "#2563eb",
-    sheet: "#15803d",
-    code: "#0f172a",
-    sql: "#d97706",
-    text: "#64748b",
-    archive: "#b45309",
-    file: "#d97706",
-  };
-  const wrap = document.createElement("span");
-  const color = colors[kind] || colors.file;
-  wrap.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[kind] || paths.file}</svg>`;
-  return wrap.firstChild;
+function runText(run) {
+  const parts = [];
+  if (run.logs && run.logs.length) parts.push(run.logs.join("\n"));
+  if (run.error) parts.push(run.error);
+  else if (run.reply) parts.push(run.reply);
+  if (parts.length) return parts.join("\n\n");
+  return run.running ? "任务已开始…" : "";
 }
 
-function formatSize(size) {
-  if (size == null) return "文件夹";
-  if (size < 1024) return size + " B";
-  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
-  return (size / 1024 / 1024).toFixed(1) + " MB";
+function selectedSkills() {
+  return [...skillList.querySelectorAll("input:checked")].map((node) => node.value);
 }
 
-function renderCrumbs(path, rootName) {
-  crumbsNode.replaceChildren();
-  const root = document.createElement("button");
-  root.type = "button";
-  root.textContent = rootName || "工作区";
-  root.addEventListener("click", () => openDir(""));
-  crumbsNode.append(root);
-  if (!path) return;
-  const parts = path.split("/");
-  parts.forEach((part, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = part;
-    const next = parts.slice(0, index + 1).join("/");
-    button.addEventListener("click", () => openDir(next));
-    crumbsNode.append(button);
-  });
-}
-
-function renderFiles(payload) {
-  currentDir = payload.path || "";
-  renderCrumbs(currentDir, payload.root_name);
-  filesNode.replaceChildren();
-  const entries = [];
-  if (payload.parent !== null && payload.parent !== undefined && currentDir) {
-    entries.push({ name: "上一级", path: payload.parent, kind: "dir", size: null, up: true });
-  }
-  entries.push(...(payload.items || []));
-  if (!entries.length) {
+function renderSkills(skills) {
+  const checked = new Set(selectedSkills());
+  skillList.replaceChildren();
+  if (!skills.length) {
     const empty = document.createElement("p");
-    empty.className = "empty-files";
-    empty.textContent = "这个目录是空的。";
-    filesNode.append(empty);
+    empty.className = "field-hint";
+    empty.textContent = "没有可用技能。";
+    skillList.append(empty);
     return;
   }
-  for (const item of entries) {
-    const tile = item.kind === "image" || item.kind === "dir"
-      ? document.createElement("button")
-      : document.createElement("a");
-    tile.className = "file-tile";
-    if (tile.tagName === "BUTTON") tile.type = "button";
-    else {
-      tile.href = "/api/files/content?path=" + encodeURIComponent(item.path);
-      tile.download = item.name;
-    }
-    const visual = document.createElement("span");
-    visual.className = item.kind === "image" ? "file-thumb" : "file-icon";
-    if (item.kind === "image") {
-      const image = document.createElement("img");
-      image.src = "/api/files/content?path=" + encodeURIComponent(item.path);
-      image.alt = item.name;
-      visual.append(image);
-    } else {
-      visual.append(icon(item.kind));
-    }
+  for (const skill of skills) {
+    const label = document.createElement("label");
+    label.className = "skill-option";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = skill.name;
+    input.checked = checked.has(skill.name);
     const name = document.createElement("span");
-    name.className = "file-name";
-    name.textContent = item.name;
-    const meta = document.createElement("span");
-    meta.className = "file-meta";
-    meta.textContent = item.up ? "返回" : formatSize(item.size);
-    tile.append(visual, name, meta);
-    if (item.kind === "dir") {
-      tile.addEventListener("click", () => openDir(item.path));
-    } else if (item.kind === "image") {
-      tile.addEventListener("click", () => {
-        previewImage.src = "/api/files/content?path=" + encodeURIComponent(item.path);
-        previewImage.alt = item.name;
-        preview.showModal();
-      });
-    }
-    filesNode.append(tile);
+    name.className = "skill-name";
+    name.textContent = skill.name;
+    label.append(input, name);
+    skillList.append(label);
   }
 }
 
-async function openDir(path) {
-  const query = path ? "?path=" + encodeURIComponent(path) : "";
-  const payload = await readJson(await fetch("/api/files" + query));
-  renderFiles(payload);
+function createRunPanel(logFile) {
+  const section = document.createElement("section");
+  section.className = "panel log-panel";
+  const heading = document.createElement("div");
+  heading.className = "panel-heading";
+  const title = document.createElement("h2");
+  title.textContent = "运行日志";
+  const file = document.createElement("span");
+  file.className = "log-file";
+  file.textContent = logFile || "";
+  title.append(file);
+  const badge = document.createElement("span");
+  badge.className = "live-label";
+  const dot = document.createElement("i");
+  badge.append(dot, document.createTextNode("实时"));
+  heading.append(title, badge);
+  const body = document.createElement("pre");
+  body.className = "log-body";
+  body.textContent = "任务已开始…";
+  section.append(heading, body);
+  body.addEventListener("scroll", () => {
+    if (body !== activePanel?.body) return;
+    stickToBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  });
+  runLogs.prepend(section);
+  return { section, body, badge, file, logFile: logFile || "" };
+}
+
+function paintPanel(panel, run) {
+  const text = runText(run);
+  if (text && panel.body.textContent !== text) {
+    panel.body.textContent = text;
+    if (stickToBottom) panel.body.scrollTop = panel.body.scrollHeight;
+  }
+  if (run.log_file) {
+    panel.logFile = run.log_file;
+    panel.file.textContent = run.log_file;
+  }
+  if (run.running) {
+    panel.badge.className = "live-label";
+    panel.badge.lastChild.textContent = "实时";
+    return;
+  }
+  if (run.error) {
+    panel.badge.className = "live-label fail";
+    panel.badge.lastChild.textContent = "失败";
+    return;
+  }
+  panel.badge.className = "live-label done";
+  panel.badge.lastChild.textContent = "已完成";
+}
+
+function tracksRun(run) {
+  if (!activePanel || !activePanel.ready) return false;
+  if (!activePanel.logFile) return true;
+  return run.log_file === activePanel.logFile;
 }
 
 function renderRun(run) {
-  const parts = [];
-  if (run.logs.length) parts.push(run.logs.join("\n"));
-  if (run.error) parts.push(run.error);
-  else if (run.reply) parts.push(run.reply);
-  const text = parts.length ? parts.join("\n\n") : (run.running ? "任务已开始…" : "还没有任务。");
-  if (logNode.textContent !== text) {
-    logNode.textContent = text;
-    if (stickToBottom) logNode.scrollTop = logNode.scrollHeight;
-  }
+  if (tracksRun(run)) paintPanel(activePanel, run);
   const busy = run.running;
   startButton.disabled = busy;
   resetButton.disabled = busy;
   messageInput.disabled = busy;
+  for (const input of skillList.querySelectorAll("input")) input.disabled = busy;
   saveButton.disabled = busy;
-  providerSelect.disabled = busy;
   roundsInput.disabled = busy;
   permissionSelect.disabled = busy;
   timeoutInput.disabled = busy;
   startButton.textContent = busy ? "执行中" : "运行";
   if (busy) setStatus("执行中", "running");
-  else if (run.error) setStatus("失败", "error");
-  else if (run.reply) setStatus("已完成");
+  else if (tracksRun(run) && run.error) setStatus("失败", "error");
+  else if (tracksRun(run) && run.reply) setStatus("已完成");
   else setStatus(run.history ? "空闲 · 对话 " + run.history + " 条" : "空闲");
-  if (wasRunning && !busy) openDir(currentDir).catch(() => {});
-  wasRunning = busy;
+}
+
+function selectedProvider() {
+  return (settings?.providers || []).find((item) => item.id === selectedId) || null;
+}
+
+function renderProviderList() {
+  const providers = settings?.providers || [];
+  modelCount.textContent = providers.length ? providers.length + " 个" : "";
+  providerList.replaceChildren();
+  for (const item of providers) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "provider-card" + (probeState[item.id] ? " " + probeState[item.id] : "");
+    card.role = "radio";
+    card.dataset.id = item.id;
+    card.setAttribute("aria-checked", item.id === selectedId ? "true" : "false");
+    card.tabIndex = item.id === selectedId ? 0 : -1;
+    const name = document.createElement("span");
+    name.className = "provider-card-name";
+    name.textContent = item.label;
+    const model = document.createElement("span");
+    model.className = "provider-card-model";
+    model.textContent = item.model;
+    const meta = document.createElement("span");
+    meta.className = "provider-card-meta";
+    meta.textContent = (item.local ? "本机" : "云端") + (item.active ? " · 使用中" : "");
+    card.append(name, model, meta);
+    card.addEventListener("click", () => selectProvider(item.id, true));
+    providerList.append(card);
+  }
+}
+
+function renderModelDetail() {
+  const item = selectedProvider();
+  modelFacts.replaceChildren();
+  if (!item) {
+    detailState.textContent = "";
+    detailState.className = "state-pill";
+    testButton.disabled = true;
+    return;
+  }
+  testButton.disabled = false;
+  const pending = settings && item.id !== settings.provider;
+  detailState.textContent = item.active ? "使用中" : (pending ? "未保存" : "未启用");
+  detailState.className = "state-pill " + (item.active ? "live" : (pending ? "pending" : "idle"));
+  const rows = [
+    ["名称", item.label, false],
+    ["服务 ID", item.id, true],
+    ["模型", item.model, true],
+    ["接口", item.base_url, true],
+    ["位置", item.local ? "本机" : "云端", false],
+    ["密钥", item.api_key_hint, false],
+  ];
+  for (const [label, value, code] of rows) {
+    const row = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const desc = document.createElement("dd");
+    desc.textContent = value;
+    if (code) desc.className = "code";
+    row.append(term, desc);
+    modelFacts.append(row);
+  }
+}
+
+function selectProvider(id, focus) {
+  if (!settings?.providers?.some((item) => item.id === id) || id === selectedId) return;
+  selectedId = id;
+  probeResult.hidden = true;
+  probeResult.replaceChildren();
+  renderProviderList();
+  renderModelDetail();
+  if (focus) providerList.querySelector(`[data-id="${CSS.escape(id)}"]`)?.focus();
+}
+
+providerList.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const items = [...providerList.querySelectorAll(".provider-card")];
+  const index = items.findIndex((node) => node.dataset.id === selectedId);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = event.key === "ArrowDown" ? index + 1 : index - 1;
+  const card = items[Math.max(0, Math.min(items.length - 1, next))];
+  if (card) selectProvider(card.dataset.id, true);
+});
+
+function showProbe(state, title, meta, reply) {
+  probeResult.hidden = false;
+  probeResult.className = "probe-card " + state;
+  probeResult.replaceChildren();
+  const heading = document.createElement("p");
+  heading.className = "probe-title";
+  heading.textContent = title;
+  const detail = document.createElement("p");
+  detail.className = "probe-meta";
+  detail.textContent = meta;
+  probeResult.append(heading, detail);
+  if (reply) {
+    const body = document.createElement("p");
+    body.className = "probe-reply";
+    body.textContent = reply;
+    probeResult.append(body);
+  }
 }
 
 function fillSettings(payload) {
   settings = payload;
-  providerSelect.replaceChildren();
-  for (const item of payload.providers || []) {
-    providerSelect.append(new Option(item.label, item.id));
-  }
-  if ([...providerSelect.options].some((option) => option.value === payload.provider)) {
-    providerSelect.value = payload.provider;
-  }
+  const known = (payload.providers || []).some((item) => item.id === selectedId);
+  selectedId = known ? selectedId : payload.provider;
+  renderProviderList();
+  renderModelDetail();
   roundsInput.value = payload.max_rounds;
   permissionSelect.value = payload.permission;
   timeoutInput.value = payload.timeout;
   planHint.hidden = payload.permission !== "plan";
+  const active = (payload.providers || []).find((item) => item.id === payload.provider);
+  activeModel.replaceChildren(document.createTextNode("当前模型 "));
+  const name = document.createElement("strong");
+  name.textContent = active ? active.id : payload.provider;
+  activeModel.append(name);
+}
+
+function rememberDatabaseForm() {
+  if (databaseIndex < 0) return;
+  databaseItems[databaseIndex] = {
+    name: databaseName.value.trim(),
+    url: databaseUrl.value.trim(),
+  };
+}
+
+function syncDatabaseForm() {
+  const item = databaseItems[databaseIndex];
+  const empty = !item;
+  databaseName.disabled = empty;
+  databaseUrl.disabled = empty;
+  databaseName.value = item ? item.name : "";
+  databaseUrl.value = item ? item.url : "";
+  removeDatabaseButton.disabled = empty;
+}
+
+function renderDatabaseList() {
+  databaseList.replaceChildren();
+  if (!databaseItems.length) {
+    const empty = document.createElement("p");
+    empty.className = "field-hint";
+    empty.textContent = "还没有数据库连接。";
+    databaseList.append(empty);
+    return;
+  }
+  databaseItems.forEach((item, index) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "provider-card";
+    card.setAttribute("aria-checked", index === databaseIndex ? "true" : "false");
+    const name = document.createElement("span");
+    name.className = "provider-card-name";
+    name.textContent = item.name || "未命名";
+    const meta = document.createElement("span");
+    meta.className = "provider-card-meta";
+    meta.textContent = item.name && item.name === savedDatabaseActive ? "使用中" : "";
+    card.append(name, meta);
+    card.addEventListener("click", () => {
+      rememberDatabaseForm();
+      databaseIndex = index;
+      databaseNote.textContent = "";
+      renderDatabaseList();
+      syncDatabaseForm();
+    });
+    databaseList.append(card);
+  });
+}
+
+function fillDatabases(payload) {
+  databaseItems = (payload.databases || []).map((item) => ({
+    name: item.name || "",
+    url: item.url || "",
+  }));
+  savedDatabaseActive = payload.active || "";
+  activeDatabase.replaceChildren(document.createTextNode("数据库源 "));
+  const source = document.createElement("strong");
+  source.textContent = savedDatabaseActive || "未选择";
+  activeDatabase.append(source);
+  databaseIndex = databaseItems.findIndex((item) => item.name === savedDatabaseActive);
+  if (databaseIndex < 0 && databaseItems.length) databaseIndex = 0;
+  renderDatabaseList();
+  syncDatabaseForm();
 }
 
 function watchRun() {
@@ -236,20 +393,32 @@ taskForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = messageInput.value.trim();
   if (!message) return;
+  const skills = selectedSkills();
+  stickToBottom = true;
+  activePanel = createRunPanel("");
+  activePanel.ready = false;
   startButton.disabled = true;
   setStatus("正在开始", "running");
   try {
-    await readJson(await fetch("/api/chat", {
+    const payload = await readJson(await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
-        skill: "pg_query,xlsx,pdf,docx",
-        permission: "accept-edits",
+        skill: skills.join(","),
       }),
     }));
+    activePanel.logFile = payload.log_file || "";
+    activePanel.file.textContent = activePanel.logFile;
+    activePanel.ready = true;
+    const run = await readJson(await fetch("/api/run"));
+    renderRun(run);
     watchRun();
   } catch (error) {
+    if (activePanel) {
+      activePanel.section.remove();
+      activePanel = null;
+    }
     setStatus(error.message, "error");
     startButton.disabled = false;
   }
@@ -271,6 +440,8 @@ resetButton.addEventListener("click", async () => {
 
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const provider = selectedProvider();
+  if (!provider) return;
   saveButton.disabled = true;
   settingsNote.textContent = "正在保存…";
   try {
@@ -278,12 +449,13 @@ settingsForm.addEventListener("submit", async (event) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        provider: providerSelect.value,
+        provider: provider.id,
         permission: permissionSelect.value,
         max_rounds: Number(roundsInput.value),
         timeout: Number(timeoutInput.value),
       }),
     }));
+    selectedId = provider.id;
     fillSettings(payload);
     settingsNote.textContent = "已保存到 web_settings.json";
   } catch (error) {
@@ -293,19 +465,92 @@ settingsForm.addEventListener("submit", async (event) => {
   }
 });
 
-logNode.addEventListener("scroll", () => {
-  stickToBottom = logNode.scrollHeight - logNode.scrollTop - logNode.clientHeight < 40;
+addDatabaseButton.addEventListener("click", () => {
+  rememberDatabaseForm();
+  databaseItems.push({ name: "", url: "" });
+  databaseIndex = databaseItems.length - 1;
+  databaseNote.textContent = "";
+  renderDatabaseList();
+  syncDatabaseForm();
+  databaseName.focus();
+});
+
+removeDatabaseButton.addEventListener("click", () => {
+  if (databaseIndex < 0) return;
+  databaseItems.splice(databaseIndex, 1);
+  databaseIndex = Math.min(databaseIndex, databaseItems.length - 1);
+  databaseNote.textContent = "已从列表移除，保存后写入配置文件";
+  renderDatabaseList();
+  syncDatabaseForm();
+});
+
+databaseForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  rememberDatabaseForm();
+  const current = databaseItems[databaseIndex];
+  saveDatabaseButton.disabled = true;
+  databaseNote.textContent = "正在保存…";
+  try {
+    const payload = await readJson(await fetch("/api/databases", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        active: current ? current.name : "",
+        databases: databaseItems,
+      }),
+    }));
+    fillDatabases(payload);
+    databaseNote.textContent = "已保存到 databases.json";
+  } catch (error) {
+    databaseNote.textContent = error.message;
+  } finally {
+    saveDatabaseButton.disabled = false;
+  }
+});
+
+testButton.addEventListener("click", async () => {
+  const provider = selectedProvider();
+  if (!provider) return;
+  const testingId = provider.id;
+  testButton.disabled = true;
+  showProbe("busy", "正在测试连接…", provider.label + " · " + provider.base_url, "");
+  try {
+    const response = await fetch("/api/settings/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: testingId }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "请求失败");
+    const latency = typeof payload.latency_ms === "number" ? "耗时 " + payload.latency_ms + " ms" : "";
+    const state = payload.ok ? "ok" : "fail";
+    probeState[testingId] = state;
+    renderProviderList();
+    if (selectedId !== testingId) return;
+    if (payload.ok) showProbe("ok", "连接成功", latency, payload.reply || "");
+    else showProbe("fail", "连接失败", [latency, payload.error].filter(Boolean).join(" · "), "");
+  } catch (error) {
+    probeState[testingId] = "fail";
+    renderProviderList();
+    if (selectedId !== testingId) return;
+    showProbe("fail", "连接失败", error.message, "");
+  } finally {
+    if (selectedId === testingId) testButton.disabled = false;
+  }
 });
 
 async function boot() {
-  showView(location.hash.slice(1) || "database");
+  showView(location.hash.slice(1) || "task");
   try {
-    const [payload, run] = await Promise.all([
+    const [payload, run, databases, skills] = await Promise.all([
       readJson(await fetch("/api/settings")),
       readJson(await fetch("/api/run")),
-      openDir(""),
+      readJson(await fetch("/api/databases")),
+      readJson(await fetch("/api/skills")),
     ]);
     fillSettings(payload);
+    fillDatabases(databases);
+    renderSkills(skills.skills || []);
     renderRun(run);
     watchRun();
   } catch (error) {

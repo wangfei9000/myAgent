@@ -15,19 +15,24 @@ import mimetypes
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from agent_runtime.agent import create_agent
 from agent_runtime.browser import archive_previous_run
-from agent_runtime.config import PERMISSION_MODES, PROVIDERS, SKIP_DIRS, script_dir
-from agent_runtime.util import is_secret_path, load_dotenv
+from agent_runtime.pg import databases_path, load_databases
+from agent_runtime.config import PERMISSION_MODES, SKIP_DIRS, load_providers, script_dir
+from agent_runtime.util import is_secret_path, load_dotenv, open_request
 
 WEB_DIR = script_dir() / "web"
 SETTINGS_PATH = script_dir() / "web_settings.json"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 FILE_BYTES_LIMIT = 20_000_000
+PROBE_TIMEOUT = 25
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 CHAT_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 STATE_CHANGED = threading.Condition(STATE_LOCK)
@@ -36,6 +41,7 @@ STATE = {
     "running": False,
     "started": False,
     "log_from": 0,
+    "log_file": "",
     "started_at": 0.0,
     "reply": "",
     "error": "",
@@ -51,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        help="按 config.py 里 PROVIDERS 的 id 选择服务，例如 deepseek、ollama、llama.cpp；默认第一项",
+        help="按 providers.json 里的 id 选择服务，例如 deepseek、ollama、llama.cpp；默认第一项",
     )
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key", default=None)
@@ -60,7 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--root", default=str(script_dir() / "exports"), help="工作区目录")
     parser.add_argument("--no-mcp", action="store_true")
-    parser.add_argument("--log-model", action="store_true")
+    parser.add_argument(
+        "--log-model",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="把发给模型和模型返回的文字写入 logs/model.log，默认开启；--no-log-model 关闭",
+    )
     return parser
 
 
@@ -97,6 +108,7 @@ def public_run(agent) -> dict:
         running = STATE["running"]
         started = STATE["started"]
         log_from = STATE["log_from"]
+        log_file = STATE["log_file"]
         started_at = STATE["started_at"]
         reply = STATE["reply"]
         error = STATE["error"]
@@ -105,6 +117,7 @@ def public_run(agent) -> dict:
     return {
         "running": running,
         "logs": logs,
+        "log_file": log_file if started else "",
         "reply": reply,
         "error": error,
         "screenshots": shots,
@@ -112,23 +125,105 @@ def public_run(agent) -> dict:
     }
 
 
+def find_provider(provider_id: str | None) -> dict | None:
+    wanted = str(provider_id or "").strip().lower()
+    if not wanted:
+        return None
+    for item in load_providers():
+        if str(item["id"]).lower() == wanted:
+            return item
+    return None
+
+
 def match_provider(base_url: str, model: str) -> str:
-    text = f"{base_url} {model}".lower()
-    if "11434" in text or "ollama" in text or "qwen" in text:
-        return "ollama"
-    return "deepseek"
+    """按接口和模型名对齐 providers.json。对不上时返回空字符串。"""
+    base = str(base_url or "").rstrip("/").lower()
+    name = str(model or "").strip().lower()
+    for item in load_providers():
+        same_base = str(item["base_url"]).rstrip("/").lower() == base
+        same_model = str(item["model"]).strip().lower() == name
+        if same_base and same_model:
+            return str(item["id"])
+    return ""
 
 
 def current_provider(agent) -> str:
+    stored = str(STATE.get("provider") or "").strip().lower()
+    if find_provider(stored):
+        return stored
     client = agent.client
-    return match_provider(
+    found = match_provider(
         str(getattr(client, "base_url", "") or ""),
         str(getattr(client, "model", "") or ""),
     )
+    return found or str(load_providers()[0]["id"])
 
 
-def listed_providers() -> list[dict[str, str]]:
-    return [{"id": item["id"], "label": item["label"]} for item in PROVIDERS]
+def mask_secret(value: str) -> str:
+    text = str(value or "")
+    if not text:
+        return "未配置"
+    if len(text) <= 8:
+        return "已配置"
+    return f"已配置 · 末四位 {text[-4:]}"
+
+
+def is_local_provider(base_url: str) -> bool:
+    parsed = urlparse(base_url if "://" in str(base_url) else f"http://{base_url}")
+    return (parsed.hostname or "").lower() in LOCAL_HOSTS
+
+
+def describe_provider(item: dict, active_id: str) -> dict:
+    key = str(item.get("api_key") or "")
+    provider_id = str(item["id"])
+    return {
+        "id": provider_id,
+        "label": str(item["label"]),
+        "model": str(item["model"]),
+        "base_url": str(item["base_url"]).rstrip("/"),
+        "api_key_set": bool(key),
+        "api_key_hint": mask_secret(key),
+        "local": is_local_provider(str(item["base_url"])),
+        "active": provider_id.lower() == active_id.lower(),
+    }
+
+
+def listed_providers(active_id: str) -> list[dict]:
+    return [describe_provider(item, active_id) for item in load_providers()]
+
+
+def save_databases(body: dict) -> str | None:
+    items = body.get("databases")
+    if not isinstance(items, list):
+        return "数据库列表格式不对"
+    cleaned = []
+    names: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            return "数据库列表格式不对"
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not name or not url:
+            return "请填写数据库名称和 URL"
+        if name in names:
+            return f"数据库名称重复：{name}"
+        names.add(name)
+        cleaned.append({"name": name, "url": url})
+    active = str(body.get("active") or "").strip()
+    if active and active not in names:
+        return "当前数据库不在列表里"
+    if not active and cleaned:
+        active = cleaned[0]["name"]
+    payload = {"active": active, "databases": cleaned}
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    path = databases_path()
+    temporary = path.with_suffix(".json.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return "数据库配置无法写入"
+    return None
 
 
 def load_web_settings() -> dict:
@@ -145,7 +240,7 @@ def public_settings(agent) -> dict:
     timeout = getattr(agent.client, "timeout", 300)
     return {
         "provider": current_provider(agent),
-        "providers": listed_providers(),
+        "providers": listed_providers(current_provider(agent)),
         "permission": agent.permission_mode,
         "permissions": list(PERMISSION_MODES),
         "max_rounds": agent.max_rounds,
@@ -266,8 +361,8 @@ def use_provider(agent, provider_id: str | None) -> str | None:
     provider_id = str(provider_id).strip().lower()
     if not provider_id:
         return None
-    presets = {item["id"]: item for item in PROVIDERS}
-    if provider_id not in presets:
+    preset = find_provider(provider_id)
+    if preset is None:
         return "未知服务"
     client = agent.client
     if not hasattr(client, "model"):
@@ -280,14 +375,156 @@ def use_provider(agent, provider_id: str | None) -> str | None:
             client.base_url = origin["base_url"]
         if "api_key" in origin and hasattr(client, "api_key"):
             client.api_key = origin["api_key"]
+        STATE["provider"] = provider_id
         return None
-    preset = presets[provider_id]
     client.model = preset["model"]
     if hasattr(client, "base_url"):
         client.base_url = str(preset["base_url"]).rstrip("/")
     if hasattr(client, "api_key"):
         client.api_key = preset.get("api_key", "")
+    STATE["provider"] = provider_id
     return None
+
+
+def _probe_text(message: dict) -> str:
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    text = str(content).strip()
+    if text:
+        return text
+    return str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
+
+
+def _probe_stream(response) -> str:
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    for raw_line in response:
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        delta = choices[0].get("delta") or choices[0].get("message") or {}
+        piece = delta.get("content") or ""
+        if piece:
+            content_parts.append(piece)
+        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+        if reasoning:
+            reasoning_parts.append(reasoning)
+        if len("".join(content_parts)) >= 200:
+            break
+    text = "".join(content_parts).strip()
+    return text or "".join(reasoning_parts).strip()
+
+
+def _probe_result(item: dict, started: float, *, ok: bool, error: str = "", reply: str = "", status: int = 0) -> dict:
+    return {
+        "ok": ok,
+        "provider": str(item["id"]),
+        "label": str(item["label"]),
+        "model": str(item["model"]),
+        "base_url": str(item["base_url"]).rstrip("/"),
+        "latency_ms": int((time.perf_counter() - started) * 1000),
+        "status": status,
+        "reply": reply[:200],
+        "error": error,
+    }
+
+
+def probe_provider(provider_id: str) -> dict:
+    """向指定服务发一条最短补全，不切换当前 Agent 使用的模型。"""
+    item = find_provider(provider_id)
+    if item is None:
+        return {"ok": False, "error": "未知模型服务"}
+    base = str(item["base_url"]).rstrip("/")
+    model = str(item["model"])
+    api_key = str(item.get("api_key") or "")
+    body: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": "只回复 pong"}],
+        "temperature": 0,
+        "max_tokens": 16,
+        "stream": False,
+    }
+    lowered = base.lower()
+    if ":11434" in lowered or "ollama" in lowered:
+        body["reasoning_effort"] = "none"
+        body["stream"] = True
+    elif "qwen3" in model.lower():
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    request = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+    )
+    request.add_header("Content-Type", "application/json")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    started = time.perf_counter()
+    try:
+        with open_request(request, PROBE_TIMEOUT, base) as response:
+            status = int(getattr(response, "status", 200) or 200)
+            if body["stream"]:
+                reply = _probe_stream(response)
+            else:
+                payload = json.loads(response.read().decode("utf-8"))
+                reply = _probe_text(payload["choices"][0]["message"])
+    except TimeoutError:
+        return _probe_result(item, started, ok=False, error=f"{PROBE_TIMEOUT} 秒内没有返回")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300].strip()
+        error = f"接口返回 {exc.code}"
+        if detail:
+            error += f"：{detail}"
+        return _probe_result(item, started, ok=False, status=exc.code, error=error)
+    except urllib.error.URLError as exc:
+        return _probe_result(item, started, ok=False, error=f"无法连接 {base}：{exc.reason}")
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
+        return _probe_result(item, started, ok=False, error=f"返回无法解析：{exc}")
+    return _probe_result(item, started, ok=True, status=status, reply=reply or "（空回复）")
+
+
+def next_run_log(directory: Path | None = None) -> Path:
+    """占用 logs 里下一个没有的数字文件。已有文件保留，不覆盖、不删除。"""
+    directory = directory or (script_dir() / "logs")
+    directory.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while True:
+        path = directory / f"{number}.log"
+        try:
+            path.touch(exist_ok=False)
+        except FileExistsError:
+            number += 1
+            continue
+        return path
+
+
+def format_run_log(agent, message: str, skill: str | None, reply: str, error: str, log_from: int) -> str:
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        f"===== {stamp} 任务 =====",
+        f"技能：{skill or '未选择'}",
+        "查询：",
+        message,
+        "",
+    ]
+    lines.extend(agent.logs[log_from:])
+    if error:
+        lines.extend(["", error])
+    elif reply:
+        lines.extend(["", reply])
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def start_chat(
@@ -313,9 +550,15 @@ def start_chat(
             agent.permission_mode = permission
         if max_rounds is not None:
             agent.max_rounds = max_rounds
+        try:
+            log_path = next_run_log()
+        except OSError:
+            return "运行日志无法写入"
+        log_from = len(agent.logs)
         STATE["running"] = True
         STATE["started"] = True
-        STATE["log_from"] = len(agent.logs)
+        STATE["log_from"] = log_from
+        STATE["log_file"] = log_path.name
         STATE["started_at"] = time.time()
         STATE["reply"] = ""
         STATE["error"] = ""
@@ -324,6 +567,8 @@ def start_chat(
 
     def work() -> None:
         global STATE_VERSION
+        reply = ""
+        error = ""
         try:
             with CHAT_LOCK:
                 reply = agent.chat(message, skill=skill)
@@ -332,11 +577,19 @@ def start_chat(
                 STATE_VERSION += 1
                 STATE_CHANGED.notify_all()
         except Exception as exc:
+            error = str(exc)
             with STATE_CHANGED:
-                STATE["error"] = str(exc)
+                STATE["error"] = error
                 STATE_VERSION += 1
                 STATE_CHANGED.notify_all()
         finally:
+            try:
+                log_path.write_text(
+                    format_run_log(agent, message, skill, reply, error, log_from),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
             with STATE_CHANGED:
                 STATE["running"] = False
                 STATE_VERSION += 1
@@ -348,6 +601,12 @@ def start_chat(
 
 class Handler(BaseHTTPRequestHandler):
     agent = None
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            return
 
     def do_GET(self) -> None:
         agent = self.agent
@@ -362,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "model": getattr(client, "model", ""),
                     "provider": current_provider(agent),
-                    "providers": listed_providers(),
+                    "providers": listed_providers(current_provider(agent)),
                     "permission": agent.permission_mode,
                     "max_rounds": agent.max_rounds,
                     "running": STATE["running"],
@@ -371,6 +630,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             self._json(200, public_settings(agent))
+            return
+        if path == "/api/databases":
+            self._json(200, load_databases())
             return
         if path == "/api/files":
             self._files(agent)
@@ -421,11 +683,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "缺少 message"})
                 return
             skill = str(body.get("skill") or "").strip() or None
-            message += (
-                "\n\n只查询时把结果写在回答里。"
-                "用户要求 Excel、PDF 或 Word 时，按已加载的 xlsx、pdf、docx 技能生成文件，"
-                "并且直接写在当前工作区。"
-            )
             provider = body.get("provider")
             provider = str(provider) if provider else None
             permission = body.get("permission")
@@ -445,7 +702,27 @@ class Handler(BaseHTTPRequestHandler):
             if error:
                 self._json(400, {"error": error})
                 return
-            self._json(202, {"ok": True})
+            with STATE_LOCK:
+                log_file = STATE["log_file"]
+            self._json(202, {"ok": True, "log_file": log_file})
+            return
+        if path == "/api/settings/test":
+            provider = str(body.get("provider") or "").strip()
+            if not provider:
+                self._json(400, {"error": "请选择要测试的模型"})
+                return
+            result = probe_provider(provider)
+            if result.get("error") == "未知模型服务":
+                self._json(400, result)
+                return
+            self._json(200, result)
+            return
+        if path == "/api/databases":
+            error = save_databases(body)
+            if error:
+                self._json(400, {"error": error})
+                return
+            self._json(200, load_databases())
             return
         if path == "/api/settings":
             global STATE_VERSION
@@ -601,7 +878,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    archive_previous_run(root)
+    # 模型日志固定在项目根目录。--root 只是工作区，不能把 logs/model.log 归档到别处。
+    log_root = script_dir()
+    archived = archive_previous_run(root, log_root=log_root)
     try:
         agent = create_agent(
             root=root,
@@ -624,6 +903,8 @@ def main(argv: list[str] | None = None) -> int:
         "base_url": getattr(client, "base_url", ""),
         "api_key": getattr(client, "api_key", ""),
     }
+    matched = match_provider(str(STATE["origin"]["base_url"]), str(STATE["origin"]["model"]))
+    STATE["provider"] = matched or (str(args.model).strip().lower() if args.model else str(load_providers()[0]["id"]))
     saved = load_web_settings()
     if saved:
         error = apply_web_settings(agent, saved, persist=False)
@@ -631,6 +912,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"忽略 web_settings.json：{error}")
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"http://{args.host}:{args.port}  工作区 {agent.root}")
+    if archived:
+        print(f"上一份模型日志 {archived.name}")
+    if args.log_model:
+        print(f"模型日志 {log_root / 'logs' / 'model.log'}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

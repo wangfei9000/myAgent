@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""执行一条只读 PostgreSQL 查询。连接串来自环境变量，不打印。"""
+"""执行一条只读 PostgreSQL 查询。连接来自 databases.json，不打印。"""
 
 from __future__ import annotations
 

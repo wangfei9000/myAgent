@@ -23,9 +23,9 @@
         </div>
       </div>
       <nav class="side-nav" aria-label="功能菜单">
-        <button type="button" class="nav-item active" data-view="database" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>
-          数据库
+        <button type="button" class="nav-item active" data-view="task" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><path d="M4.5 6.2l1.2 1.2 1.8-2"/><path d="M4.5 12.2l1.2 1.2 1.8-2"/><path d="M4.5 18.2l1.2 1.2 1.8-2"/></svg>
+          任务
         </button>
         <button type="button" class="nav-item" data-view="settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></svg>
@@ -39,65 +39,98 @@
     <main class="main-content">
       <header class="topbar">
         <div>
-          <p class="breadcrumb">工作空间 <span>/</span> <span id="crumb-page">数据库</span></p>
-          <h1 id="page-title">数据库</h1>
+          <p class="breadcrumb">工作空间 <span>/</span> <span id="crumb-page">任务</span></p>
+          <h1 id="page-title">任务</h1>
         </div>
-        <div class="topbar-status"><span class="status-dot"></span><span id="status" role="status">正在连接</span></div>
+        <div class="topbar-side">
+          <div class="topbar-facts">
+            <p id="active-model" class="active-model">当前模型</p>
+            <p id="active-database" class="database-source">数据库源</p>
+          </div>
+          <div class="topbar-status"><span class="status-dot"></span><span id="status" role="status">正在连接</span></div>
+        </div>
       </header>
 
-      <section id="view-database" class="view">
+      <section id="view-task" class="view">
         <form id="task-form" class="panel composer">
+          <div class="skill-block">
+            <p id="skill-label" class="skill-label">技能</p>
+            <div id="skill-list" class="skill-list" role="group" aria-labelledby="skill-label"></div>
+          </div>
           <label for="message">查询</label>
           <textarea id="message" name="message" required placeholder="例如：列出 public 下的表，然后生成一份xlsx文件"></textarea>
           <div class="actions">
             <button id="start" type="submit">运行</button>
             <button id="reset" type="button" class="secondary">清空</button>
           </div>
-          <p id="plan-hint" class="field-hint" hidden>当前权限是只读计划，不能查询数据库。请到设置里改为「默认」。</p>
+          <p id="plan-hint" class="field-hint" hidden>当前权限是只读计划，不能改文件或执行命令。请到设置里改为「默认」。</p>
         </form>
-        <section class="panel log-panel" aria-labelledby="log-title">
-          <div class="panel-heading">
-            <h2 id="log-title">运行日志</h2>
-            <span class="live-label"><i></i>实时</span>
-          </div>
-          <pre id="log">还没有任务。等待你的指令…</pre>
-        </section>
-        <section class="panel files-panel" aria-labelledby="files-title">
-          <div class="panel-heading">
-            <h2 id="files-title">文件</h2>
-            <nav id="crumbs" class="crumbs" aria-label="当前目录"></nav>
-          </div>
-          <div id="files" class="file-grid"></div>
-        </section>
+        <div id="run-logs" class="run-logs"></div>
       </section>
 
       <section id="view-settings" class="view" hidden>
-        <form id="settings-form" class="panel settings-panel">
-          <p class="field-hint">保存后写入项目根目录的 web_settings.json，下次启动会继续使用。</p>
-          <label for="provider">模型服务</label>
-          <select id="provider" name="provider" required></select>
-          <label for="max-rounds">最大轮次</label>
-          <input id="max-rounds" name="max_rounds" type="number" min="1" max="1000" required>
-          <label for="permission">权限</label>
-          <select id="permission" name="permission" required>
-            <option value="plan">只读计划</option>
-            <option value="default">默认</option>
-            <option value="accept-edits">允许执行命令</option>
-          </select>
-          <label for="timeout">请求超时（秒）</label>
-          <input id="timeout" name="timeout" type="number" min="1" max="3600" required>
-          <div class="actions">
-            <button id="save-settings" type="submit">保存</button>
+        <div class="settings-layout">
+          <div class="panel settings-list-panel">
+            <div class="panel-heading">
+              <h2>模型</h2>
+              <span id="model-count" class="meta-count"></span>
+            </div>
+            <div id="provider-list" class="provider-list" role="radiogroup" aria-label="选择模型"></div>
+            <p class="field-hint">列表来自项目根目录的 providers.json。改完文件后刷新页面即可。</p>
           </div>
-          <p id="settings-note" class="field-hint" role="status"></p>
-        </form>
+          <form id="settings-form" class="panel runtime-panel">
+            <h2>运行参数</h2>
+            <label for="max-rounds">最大轮次</label>
+            <input id="max-rounds" name="max_rounds" type="number" min="1" max="1000" required>
+            <label for="permission">权限</label>
+            <select id="permission" name="permission" required>
+              <option value="plan">只读计划</option>
+              <option value="default">默认</option>
+              <option value="accept-edits">允许执行命令</option>
+            </select>
+            <label for="timeout">请求超时（秒）</label>
+            <input id="timeout" name="timeout" type="number" min="1" max="3600" required>
+            <p class="field-hint">保存后写入项目根目录的 web_settings.json，下次启动会继续使用。</p>
+            <div class="actions">
+              <button id="save-settings" type="submit">保存</button>
+            </div>
+            <p id="settings-note" class="field-hint" role="status"></p>
+          </form>
+          <aside class="panel model-detail-panel" aria-labelledby="detail-heading">
+            <div class="panel-heading">
+              <h2 id="detail-heading">模型详情</h2>
+              <span id="detail-state" class="state-pill"></span>
+            </div>
+            <dl id="model-facts" class="fact-list"></dl>
+            <div class="actions">
+              <button id="test-model" type="button" disabled>测试连接</button>
+            </div>
+            <p class="field-hint">向选中的模型发送一条最短请求，最多等待 25 秒。测试不会切换当前正在使用的模型。</p>
+            <div id="probe-result" class="probe-card" role="status" hidden></div>
+          </aside>
+          <section class="panel databases-panel" aria-labelledby="databases-heading">
+            <div class="panel-heading">
+              <h2 id="databases-heading">数据库</h2>
+              <button id="add-database" type="button" class="heading-button">新增</button>
+            </div>
+            <div id="database-list" class="provider-list" role="listbox" aria-label="数据库连接"></div>
+            <form id="database-form">
+              <label for="database-name">数据库名称</label>
+              <input id="database-name" name="name" autocomplete="off" required>
+              <label for="database-url">数据库 URL</label>
+              <input id="database-url" name="url" autocomplete="off" spellcheck="false" placeholder="postgresql://用户:密码@主机:5432/数据库名" required>
+              <p class="field-hint">保存后写入项目根目录的 databases.json。查询使用当前选中的这一条。</p>
+              <div class="actions">
+                <button id="save-database" type="submit">保存</button>
+                <button id="remove-database" type="button" class="secondary">删除</button>
+              </div>
+              <p id="database-note" class="field-hint" role="status"></p>
+            </form>
+          </section>
+        </div>
       </section>
     </main>
   </div>
-  <dialog id="preview">
-    <form method="dialog"><button type="submit" class="secondary">关闭</button></form>
-    <img id="preview-image" alt="">
-  </dialog>
   <script src="/app.js"></script>
 </body>
 </html>

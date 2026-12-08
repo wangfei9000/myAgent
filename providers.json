@@ -1,0 +1,30 @@
+[
+  {
+    "id": "deepseek",
+    "label": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "api_key": "sk-fa7313c3d0094e108876ef27dc9e3b0f"
+  },
+  {
+    "id": "ollama",
+    "label": "ollama-qwen3.5:9b",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "qwen3.5:9b",
+    "api_key": "123456"
+  },
+  {
+    "id": "llama.cpp",
+    "label": "llama.cpp-qwen3.5:9b",
+    "base_url": "http://127.0.0.1:8081/v1",
+    "model": "qwen3.5:9b",
+    "api_key": "123456"
+  },
+  {
+    "id": "qwen3.8:27bs",
+    "label": "llama.cpp-qwen3.8-27bs",
+    "base_url": "http://127.0.0.1:8082/v1",
+    "model": "Qwen3.5-4B-MLX-8bit",
+    "api_key": "123456"
+  }
+]

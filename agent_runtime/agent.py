@@ -146,6 +146,14 @@ class Agent:
     def _mcp_handler(self, args: dict[str, Any]) -> str:
         raise RuntimeError("MCP 工具必须走路由表")
 
+    def _emit_generated_files(self, before: dict[str, int]) -> None:
+        after = workspace.file_stamps(self.root)
+        for raw, mtime in sorted(after.items()):
+            if before.get(raw) == mtime:
+                continue
+            path = Path(raw)
+            self.emit(f"生成文件 {path.name} {path}")
+
     def dispatch(self, name: str, args: dict[str, Any]) -> str:
         try:
             if name not in self.tool_map and name not in self.mcp.routes:
@@ -288,12 +296,16 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
                     self._consecutive_repeats = 1
                 shown = json.dumps(call["arguments"], ensure_ascii=False)
                 self.emit(f"[第 {round_index} 轮] 调用 {call['name']} {clip(shown, 240)}")
+                watches_files = call["name"] in {"write_file", "edit_file", "run_shell"}
+                before_files = workspace.file_stamps(self.root) if watches_files else {}
                 if self._consecutive_repeats >= 4:
                     result = "已中断：相同工具和参数连续重复了 4 次。请根据已有结果直接回答。"
                     stop = True
                 else:
                     result = self.dispatch(call["name"], call["arguments"])
                 self.emit(f"[第 {round_index} 轮] 结果 {clip(result, 300)}")
+                if watches_files:
+                    self._emit_generated_files(before_files)
                 self.history.append(
                     {"role": "tool", "tool_call_id": call["id"], "content": result}
                 )

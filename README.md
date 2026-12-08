@@ -20,6 +20,8 @@ python server.py --model deepseek-flash --base-url https://api.deepseek.com --ap
 python server.py --no-mcp
 python server.py --root /path/to/workspace --log-model
 python -m agent_runtime.cli --log-model --max-rounds 40 --skill oem3_page '先进行登录，然后点击建筑物菜单，搜索五栋大楼小区，然后打开小区详情，返回小区id'
+python -m agent_runtime.cli  --model qwen3.8:27bs  --log-model --max-rounds 900 --root /Users/edy/Downloads/work/newgitee/ksanatalk-server  --skill java_code
+
 ```
 
 | 参数 | 默认 | 作用 |
@@ -34,7 +36,7 @@ python -m agent_runtime.cli --log-model --max-rounds 40 --skill oem3_page '先�
 | `--timeout` | `300` | 单次模型请求最长等待秒数 |
 | `--root` | HTTP 默认 `exports` | Agent 的工作区。命令行不传时仍是项目根目录 |
 | `--no-mcp` | 关闭 | 不连接 MCP |
-| `--log-model` | 关闭 | 把发给模型和模型返回的文字写入 myAgent 的 `logs/model.log`（不受 `--root` 影响） |
+| `--log-model` | HTTP 开启，命令行关闭 | 把发给模型和模型返回的文字写入 myAgent 的 `logs/model.log`（不受 `--root` 影响）。网页服务用 `--no-log-model` 关闭 |
 
 进程里只有一个 Agent。`/api/chat` 会串行执行，历史在进程内累积。启动时如果 myAgent 的 `logs/model.log` 已存在，会把它和工作区的 `screenshots/model/` 归档成带序号的上一轮记录；`--root` 只改变 Agent 工作区，模型日志始终留在 myAgent。
 
@@ -54,7 +56,7 @@ python -m agent_runtime.cli --resume
 
 ## HTTP
 
-打开 `http://127.0.0.1:8080` 就是工作台。左侧菜单是「数据库」和「设置」。数据库页填写查询后运行，并加载 `pg_query`、`xlsx`、`pdf`、`docx`。权限使用「允许执行命令」。服务的默认工作区是项目里的 `exports`。打印出来的文字显示在运行日志里；要求生成 Excel、PDF 或 Word 时，文件写在这个工作区，最下方的文件框只显示这里的文件，图片直接显示缩略图。设置页可以改模型服务、最大轮次、权限和请求超时，保存后写入项目根目录的 `web_settings.json`，下次启动会继续使用。
+打开 `http://127.0.0.1:8080` 就是工作台。左侧菜单是「任务」和「设置」。任务页先勾选技能再填写查询。右上角依次是当前模型服务 ID 和数据库源。每次运行在项目根目录的 `logs/` 下新写一份 `数字.log`，已有文件不删除、不覆盖；页面上每次运行追加一块运行日志，刷新后不再显示这些面板。服务的默认工作区是项目里的 `exports`。设置页可以改模型服务、最大轮次、权限、请求超时和数据库连接，保存后写入项目根目录的配置文件，下次启动会继续使用。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -79,15 +81,17 @@ python -m agent_runtime.cli --resume
 
 ## 模型配置
 
-优先级：命令行参数、环境变量、`agent_runtime/config.py` 里的默认值。
+模型服务写在项目根目录的 `providers.json`，是一个数组。启动时用第一项，页面和 `--model` 按其中的 `id` 选择。命令行的 `--base-url`、`--api-key` 会覆盖选中的那一项。改完文件后刷新设置页即可，不用改代码。
 
-| 环境变量 | 含义 |
+| 字段 | 含义 |
 |---|---|
-| `OPENAI_BASE_URL` | 接口根地址，例如 `https://api.deepseek.com` 或 `http://127.0.0.1:11434/v1` |
-| `OPENAI_API_KEY` | 密钥。本机 Ollama 可以不设 |
-| `OPENAI_MODEL` | 模型名 |
+| `id` | 选择用的名字，例如 `deepseek`、`ollama` |
+| `label` | 页面上显示的名称 |
+| `base_url` | 接口根地址，例如 `https://api.deepseek.com` 或 `http://127.0.0.1:11434/v1` |
+| `model` | 发给接口的模型名 |
+| `api_key` | 密钥。本机服务可以填任意非空字符串 |
 
-启动时会读当前目录和工作区里的 `.env`。已经存在的环境变量不会被 `.env` 覆盖。密钥放在 `.env` 或环境变量里，不要写进会提交的文件。
+启动时仍会读当前目录和工作区里的 `.env`，供数据库等其它配置使用。已经存在的环境变量不会被 `.env` 覆盖。
 
 ## 权限
 
@@ -178,7 +182,8 @@ Playwright 只把这些工具交给模型：`browser_navigate`、`browser_snapsh
 | `agent_runtime/postgres_mcp.py` | 只读 PostgreSQL MCP |
 | `agent_runtime/pg.py` | 只读 SQL 校验和执行 |
 | `agent_runtime/browser.py` | 页面稳定后截图，以及归档上一轮日志 |
-| `agent_runtime/config.py` | 常量、权限模式、模型默认值 |
+| `providers.json` | 模型服务：id、显示名、接口、模型名、密钥 |
+| `agent_runtime/config.py` | 常量、权限模式，以及读取 `providers.json` |
 | `agent_runtime/util.py` | dotenv、frontmatter、分词、路径判断 |
 
 会话写在工作区的 `sessions/latest.json`。命令行用 `--resume` 恢复。HTTP 启动时不恢复，但对话过程仍会覆盖这份会话文件。

@@ -1,0 +1,9 @@
+{
+  "active": "oem3_kps_en",
+  "databases": [
+    {
+      "name": "oem3_kps_en",
+      "url": "postgresql://wangfei:ozS6lai9BMyJKgWExR@101.126.157.201:7908/oem3_kps_en"
+    }
+  ]
+}

@@ -6,12 +6,9 @@ when-to-use: 用户要查 PostgreSQL、跑 SQL、看表结构、统计行数或�
 
 用 MCP 工具 `mcp__postgres__query` 执行一条只读 SQL。参数名是 `sql`。
 
-连接由 MCP 进程从环境变量读取。不要在对话、SQL 或文件里写连接串，不要打印，也不要读取 `.env`。
+连接从项目根目录的 `databases.json` 读取，使用其中 `active` 的那一条。不要读环境变量，不要读 `.env`，不要在对话、SQL 或文件里写连接串，也不要打印。
 
-- `DATABASE_URL`：`postgresql://用户:密码@主机:5432/数据库名`
-- 没设 `DATABASE_URL` 时，可以使用 `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`
-
-这些变量都没有时停下来，告诉用户先在环境变量或 `.env` 里设置。
+配置里没有可用连接时停下来，告诉用户到设置里新增数据库并保存。
 
 只发送一条 `SELECT`、`WITH`、`SHOW`、`EXPLAIN`、`TABLE` 或 `VALUES`。遇到 `INSERT`、`UPDATE`、`DELETE`、`MERGE`、`DROP`、`ALTER`、`TRUNCATE`、`CREATE` 时停下来说明，不要调用工具。
 

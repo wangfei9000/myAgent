@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=None,
-        help="按 config.py 里 PROVIDERS 的 id 选择服务，例如 deepseek、ollama、llama.cpp；默认第一项",
+        help="按 providers.json 里的 id 选择服务，例如 deepseek、ollama、llama.cpp；默认第一项",
     )
     parser.add_argument("--base-url", default=None, help="OpenAI-compatible 根地址，默认本机 Ollama /v1")
     parser.add_argument("--api-key", default=None, help="API key，Ollama 可省略")

@@ -6,8 +6,10 @@ import json
 import os
 import re
 import ssl
+import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .config import MAX_TOOL_CHARS, SKIP_DIRS, SKIP_SUFFIXES
 
@@ -40,6 +42,15 @@ def https_context() -> ssl.SSLContext:
             context.load_verify_locations(candidate)
             break
     return context
+
+
+def open_request(request, timeout: float, url: str):
+    """本机地址不走系统代理。开了代理时，urllib 会把 127.0.0.1 交给代理，代理回 502。"""
+    host = (urlparse(url).hostname or "").lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout, context=https_context())
 
 
 def load_dotenv(root: Path) -> None:

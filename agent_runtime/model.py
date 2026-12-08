@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .util import https_context, parse_arguments
+from .util import open_request, parse_arguments
 
 @dataclass
 class ModelTurn:
@@ -68,7 +68,7 @@ class OpenAIClient:
             context_chars=len(data.decode("utf-8")),
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout, context=https_context()) as response:
+            with open_request(request, self.timeout, url) as response:
                 if body["stream"]:
                     turn = self._read_stream(response)
                 else:

@@ -74,6 +74,16 @@ def read_file(agent, args: dict[str, Any]) -> str:
     header = f"{path.relative_to(agent.root)} 共 {len(lines)} 行，显示 {offset}-{offset + len(chunk) - 1}"
     return header + "\n" + "\n".join(numbered)
 
+def file_stamps(root: Path) -> dict[str, int]:
+    stamps = {}
+    for path in iter_files(root):
+        try:
+            stamps[str(path.resolve())] = path.stat().st_mtime_ns
+        except OSError:
+            continue
+    return stamps
+
+
 def write_file(agent, args: dict[str, Any]) -> str:
     path = resolve_inside(agent, str(args.get("path", "")))
     if "content" not in args:
@@ -88,7 +98,8 @@ def write_file(agent, args: dict[str, Any]) -> str:
     path.write_text(str(args["content"]), encoding="utf-8")
     # 写入不算已读。覆盖后的 mtime 也会失效，下一次 edit 必须重新 read_file。
     agent.read_state.pop(str(path), None)
-    return f"已写入 {path.relative_to(agent.root)}"
+    resolved = path.resolve()
+    return f"已写入 {resolved.name} {resolved}"
 
 def edit_file(agent, args: dict[str, Any]) -> str:
     path = resolve_inside(agent, str(args.get("path", "")))

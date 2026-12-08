@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import json
 import re
 from pathlib import Path
 
@@ -35,6 +35,35 @@ def fail(message: str, code: int = 2) -> None:
 def load_env() -> None:
     load_dotenv(script_dir())
     load_dotenv(Path.cwd())
+
+
+def databases_path() -> Path:
+    return script_dir() / "databases.json"
+
+
+def load_databases() -> dict:
+    path = databases_path()
+    if not path.is_file():
+        return {"active": "", "databases": []}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"active": "", "databases": []}
+    if not isinstance(raw, dict):
+        return {"active": "", "databases": []}
+    items = raw.get("databases")
+    return {
+        "active": str(raw.get("active") or ""),
+        "databases": items if isinstance(items, list) else [],
+    }
+
+
+def active_database_url() -> str:
+    data = load_databases()
+    for item in data["databases"]:
+        if isinstance(item, dict) and str(item.get("name") or "") == data["active"]:
+            return str(item.get("url") or "").strip()
+    return ""
 
 
 def statements(sql: str) -> list[str]:
@@ -103,15 +132,13 @@ def validate(sql: str) -> str:
 
 
 def connection_target() -> str | None:
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if url:
-        if not url.startswith(("postgres://", "postgresql://")):
-            fail("DATABASE_URL 必须是 postgresql:// 开头")
-        return url
-    if any(os.environ.get(name) for name in ("PGHOST", "PGUSER", "PGDATABASE")):
-        return None
-    fail("没有数据库连接。请设置 DATABASE_URL，或设置 PGHOST、PGUSER、PGDATABASE")
-    return None
+    """连接只来自 databases.json 里 active 的那一条。"""
+    url = active_database_url()
+    if not url:
+        fail("没有数据库连接。请到设置里保存数据库")
+    if not url.startswith(("postgres://", "postgresql://")):
+        fail("数据库 URL 必须是 postgresql:// 开头")
+    return url
 
 
 def connect(url: str | None):
