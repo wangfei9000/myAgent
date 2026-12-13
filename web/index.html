@@ -60,7 +60,8 @@
           <label for="message">查询</label>
           <textarea id="message" name="message" required placeholder="例如：列出 public 下的表，然后生成一份xlsx文件"></textarea>
           <div class="actions">
-            <button id="start" type="submit">运行</button>
+            <button id="start" type="submit">运行新任务</button>
+            <button id="follow-up" type="submit" class="secondary" disabled>继续追问</button>
             <button id="reset" type="button" class="secondary">清空</button>
           </div>
           <p id="plan-hint" class="field-hint" hidden>当前权限是只读计划，不能改文件或执行命令。请到设置里改为「默认」。</p>

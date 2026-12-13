@@ -10,8 +10,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any
+from urllib.parse import urlparse
 
+from .context import fit_messages
 from .util import open_request, parse_arguments
 
 @dataclass
@@ -30,14 +33,41 @@ class OpenAIClient:
         model: str,
         timeout: float = 300,
         log_path: Path | None = None,
+        context_window: int | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         self.log_path = log_path
+        self.context_window = context_window
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelTurn:
+        window = self.context_window
+        if window is None and urlparse(self.base_url).hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+            window = 32768
+        if window is None:
+            return self._send(messages, tools)
+        if type(window) is not int or window < 512:
+            raise ValueError("providers.json 的 context_window 必须是至少 512 的整数")
+        # 模型和服务端实际 n_ctx 可能不同；仅在服务端明确拒绝上下文时重新预算一次。
+        reserve = min(4096, window // 4)
+        budget = window - reserve
+        view, estimate = fit_messages(messages, tools, budget)
+        try:
+            return self._send(view, tools, reserve, estimate, budget)
+        except _ContextOverflow as exc:
+            window = min(window, exc.window)
+            reserve = min(reserve, window // 4)
+            budget = min(budget - 1, window - reserve,
+                         (window - reserve) * estimate // exc.prompt_tokens * 9 // 10)
+            if reserve < 1 or budget <= 0:
+                raise
+            view, estimate = fit_messages(messages, tools, budget)
+            return self._send(view, tools, reserve, estimate, budget)
+
+    def _send(self, messages: list[dict], tools: list[dict], reserve: int | None = None,
+              estimate: int | None = None, budget: int | None = None) -> ModelTurn:
         url = self.base_url + "/chat/completions"
         body: dict[str, Any] = {
             "model": self.model,
@@ -45,6 +75,8 @@ class OpenAIClient:
             "temperature": 0.2,
             "stream": False,
         }
+        if reserve is not None:
+            body["max_tokens"] = reserve
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -62,11 +94,15 @@ class OpenAIClient:
         request.add_header("Content-Type", "application/json")
         if self.api_key:
             request.add_header("Authorization", f"Bearer {self.api_key}")
+        stats = f"模型：{self.model}"
+        if estimate is not None:
+            stats += f"；估算输入 {estimate}/{budget} tokens，输出上限 {reserve}"
         self._write_model_log(
             "发送",
-            self._sent_text(messages, tools),
+            stats + "\n" + self._sent_text(messages, tools),
             context_chars=len(data.decode("utf-8")),
         )
+        started = monotonic()
         try:
             with open_request(request, self.timeout, url) as response:
                 if body["stream"]:
@@ -75,17 +111,23 @@ class OpenAIClient:
                     payload = json.loads(response.read().decode("utf-8"))
                     turn = self._turn_from_message(payload["choices"][0]["message"])
         except TimeoutError as exc:
-            error = RuntimeError(
-                f"模型在 {self.timeout:.0f} 秒内没有新输出。qwen3.5 跑在 CPU 上时，"
-                "工具说明太长会让第一轮一直不出字。浏览器工具已缩小到打开页面和查看页面；"
-                "若仍然超时，启动时加上 --timeout 600。"
-            )
+            error = RuntimeError(f"模型 {self.model} 在 {self.timeout:.0f} 秒内没有新输出。"
+                                 "可对照本轮输入大小和同一时间的模型服务日志排查。")
             self._write_model_log("返回", str(error))
             raise error from exc
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
             error = RuntimeError(f"模型接口返回 {exc.code}：{detail}")
             self._write_model_log("返回", str(error))
+            if exc.code == 400:
+                try:
+                    info = json.loads(detail)["error"]
+                    if info.get("type") == "exceed_context_size_error":
+                        window, tokens = int(info["n_ctx"]), int(info["n_prompt_tokens"])
+                        if window > 0 and tokens > 0:
+                            raise _ContextOverflow(str(error), window, tokens) from exc
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    pass
             raise error from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, ssl.SSLError):
@@ -97,7 +139,10 @@ class OpenAIClient:
                 )
             self._write_model_log("返回", str(error))
             raise error from exc
-        self._write_model_log("返回", self._returned_text(turn))
+        except ConnectionError as exc:
+            self._write_model_log("返回", f"模型 {self.model} 在 {monotonic() - started:.1f} 秒后断开连接：{exc}")
+            raise
+        self._write_model_log("返回", f"耗时 {monotonic() - started:.1f} 秒\n" + self._returned_text(turn))
         return turn
 
     def _turn_from_message(self, message: dict[str, Any]) -> ModelTurn:
@@ -217,3 +262,10 @@ class OpenAIClient:
     def _ollama_endpoint(self) -> bool:
         base = self.base_url.lower()
         return ":11434" in base or "ollama" in base
+
+
+class _ContextOverflow(RuntimeError):
+    def __init__(self, message: str, window: int, prompt_tokens: int):
+        super().__init__(message)
+        self.window = window
+        self.prompt_tokens = prompt_tokens

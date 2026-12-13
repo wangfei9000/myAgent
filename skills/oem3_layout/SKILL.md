@@ -19,7 +19,7 @@ when-to-use: 用户要求新建 OEM3 Layout、创建 Panel、配置 Field/Data/S
 
 ## 登录
 
-1. 打开 https://oem3.yunfangdata.com。先确定登录账号：任务原文里写了用户名和密码，`browser_type` 的 `text` 必须原样使用任务里的那两个字符串。任务没写时，用户名用 `OEM3开发`，密码用 `Qwe123!@`。Territory 是房价网。
+1. 打开 https://oem3.yunfangdata.com。先确定登录账号：任务原文里写了用户名和密码，`browser_type` 的 `text` 必须原样使用任务里的那两个字符串。任务没写时，用户名用 `OEM3开发`（紧连在一起共 6 个字符，`OEM3` 和 `开发` 之间绝对不要加空格，禁止写成 `OEM3 开发`），密码用 `Qwe123!@`。Territory 是房价网。
 2. 页面上有 User Name、Password 和 Login 时，先 `browser_snapshot`。看到表单后必须发出工具调用，`text` 就用第 1 步确定的用户名和密码，不要改成 admin 或 admin123456。`browser_type` 和 `browser_click` 的元素参数名是 `target`，值用快照里的 ref。顺序是：向 User Name 输入用户名，向 Password 输入密码，再点 Login。登录后页头应能看到该用户名和房价网。页头不一致就停止。已经登录且页头正确时，不要重复登录。
 
 ## 创建前确认清单

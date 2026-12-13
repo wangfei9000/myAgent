@@ -38,7 +38,7 @@ python -m agent_runtime.cli  --model qwen3.8:27bs  --log-model --max-rounds 900 
 | `--no-mcp` | 关闭 | 不连接 MCP |
 | `--log-model` | HTTP 开启，命令行关闭 | 把发给模型和模型返回的文字写入 myAgent 的 `logs/model.log`（不受 `--root` 影响）。网页服务用 `--no-log-model` 关闭 |
 
-进程里只有一个 Agent。`/api/chat` 会串行执行，历史在进程内累积。启动时如果 myAgent 的 `logs/model.log` 已存在，会把它和工作区的 `screenshots/model/` 归档成带序号的上一轮记录；`--root` 只改变 Agent 工作区，模型日志始终留在 myAgent。
+`/api/chat` 串行执行。网页上的「运行新任务」默认不带上次对话，也不继承“已经读过某文件”的状态；「继续追问」才沿用当前对话。两种模式使用同一个工作区和浏览器连接，不会删除已生成的文件或退出网站登录。命令行 REPL 仍是连续对话。启动时如果 myAgent 的 `logs/model.log` 已存在，会把它和工作区的 `screenshots/model/` 归档成带序号的上一轮记录；`--root` 只改变 Agent 工作区，模型日志始终留在 myAgent。
 
 终端对话仍可用：
 
@@ -75,7 +75,7 @@ python -m agent_runtime.cli --resume
 {"message": "先登录，再打开建筑物菜单", "skill": "oem3_page", "permission": "default", "max_rounds": 40}
 ```
 
-`skill` 可省略。任务已开始时返回 202。已有任务在执行时返回 409。缺 `message`、请求体不是 JSON，返回 400。
+`skill` 可省略。默认启动独立任务；要追问上一个任务，发送 `{"message":"把刚才的结果写成表格","follow_up":true}`。旧调用方如果需要连续对话，也需要显式传 `follow_up: true`。任务已开始时返回 202。已有任务在执行时返回 409。没有可追问的历史、缺 `message` 或请求体不是 JSON，返回 400。
 
 浏览器操作需要 `default` 或 `accept-edits`。`plan` 不能调用 MCP。
 
@@ -90,6 +90,9 @@ python -m agent_runtime.cli --resume
 | `base_url` | 接口根地址，例如 `https://api.deepseek.com` 或 `http://127.0.0.1:11434/v1` |
 | `model` | 发给接口的模型名 |
 | `api_key` | 密钥。本机服务可以填任意非空字符串 |
+| `context_window` | 可选，填服务端实际启用的上下文窗口（tokens），不是模型宣传的最大长度。回环地址默认按 32768 预算；远程服务未配置时保持原行为。 |
+
+启用预算时，每轮给输出预留窗口的四分之一（最多 4096 tokens），其余用于系统提示、任务、历史和工具定义。运行时用 UTF-8 字节估算输入，不依赖模型 tokenizer；只在请求视图中折叠过时的浏览器快照，必要时缩短工具结果、成组移除更早的调用。系统提示和当前任务不会被静默截断：必要输入仍然过大时会在发送前给出提示。如果服务端明确返回实际窗口和超限 token 数，会按该反馈重新预算，最多再请求一次；断连和 502 不会触发这个重试。开启模型日志后可查看每轮实际模型名、估算输入、预算和成功请求的耗时。
 
 启动时仍会读当前目录和工作区里的 `.env`，供数据库等其它配置使用。已经存在的环境变量不会被 `.env` 覆盖。
 

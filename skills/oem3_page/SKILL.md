@@ -16,7 +16,7 @@ when-to-use: 用户要求配置 OEM3 菜单或页面、查看某个 layoutCode �
 
 配置前先只读，把链路记下来。用户没有明确说「确认创建」或「确认修改」时，不点任何保存。
 
-1. 打开 https://oem3.yunfangdata.com。先确定登录账号：任务原文里写了用户名和密码，`browser_type` 的 `text` 必须原样使用任务里的那两个字符串。任务没写时，用户名用 `OEM3开发`，密码用 `Qwe123!@`。Territory 是房价网。换账号只改任务或本技能里的这两个字符串。
+1. 打开 https://oem3.yunfangdata.com。先确定登录账号：任务原文里写了用户名和密码，`browser_type` 的 `text` 必须原样使用任务里的那两个字符串。任务没写时，用户名用 `OEM3开发`（紧连在一起共 6 个字符，`OEM3` 和 `开发` 之间绝对不要加空格，禁止写成 `OEM3 开发`），密码用 `Qwe123!@`。Territory 是房价网。换账号只改任务或本技能里的这两个字符串。
 2. 页面上有 User Name、Password 和 Login 时，先 `browser_snapshot`。看到表单后必须发出工具调用，`text` 就用第 1 步确定的用户名和密码，不要改成 admin 或 admin123456。`browser_type` 和 `browser_click` 的元素参数名是 `target`，值用快照里的 ref，例如 `e13`。顺序是：向 User Name 的 `target` 输入第 1 步的用户名，向 Password 的 `target` 输入第 1 步的密码，再 `browser_click` Login 的 `target`。登录后的地址应离开登录页，页头能看到这个用户名和房价网。页头不一致就停止。已经登录且页头正确时，不要重复登录。
 3. 按用户给的菜单名在侧栏找到菜单，读取它的 URL 和 `layoutCode`。菜单名、页面标题、Panel 名可以不同，以 URL 里的 `layoutCode` 为准。
 4. 打开 `/layout/index?layoutType=Layout`，用这个 `layoutCode` 搜索。点开搜索结果进入 Layout 详情。不要凭示例猜测数字 ID。

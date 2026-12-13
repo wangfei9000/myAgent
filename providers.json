@@ -7,10 +7,34 @@
     "api_key": "sk-fa7313c3d0094e108876ef27dc9e3b0f"
   },
   {
+    "id": "alibaba",
+    "label": "llama.cpp-alibaba",
+    "base_url": "https://ws-u037zuipd4j2lpx9.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "model": "deepseek-v4-pro",
+    "api_key": "sk-ws-H.XLYLRMP.kDvs.MEQCID1RsJCIXbTJJ_GcTq8ub4k-Wzl7m-8xIe6QSbZZ24_nAiBZOg5Rq7EbeDV5lYHGZ_Y6X4-OPJEImlRDyEeYF-8ggA"
+  },
+  {
+    "id": "qwen3.59b",
+    "label": "Qwen3.5-9B-MLX-4bit",
+    "base_url": "http://127.0.0.1:8082/v1",
+    "model": "Qwen3.5-9B-MLX-4bit",
+    "context_window": 131072,
+    "api_key": "123456"
+  },
+  {
+    "id": "Qwen3.5-4B-MLX",
+    "label": "Qwen3.5-4B-MLX1",
+    "base_url": "http://127.0.0.1:8082/v1",
+    "model": "Qwen3.5-4B-MLX-8bit",
+    "context_window": 131072,
+    "api_key": "123456"
+  },
+  {
     "id": "ollama",
     "label": "ollama-qwen3.5:9b",
     "base_url": "http://127.0.0.1:11434/v1",
     "model": "qwen3.5:9b",
+    "context_window": 131072,
     "api_key": "123456"
   },
   {
@@ -18,13 +42,6 @@
     "label": "llama.cpp-qwen3.5:9b",
     "base_url": "http://127.0.0.1:8081/v1",
     "model": "qwen3.5:9b",
-    "api_key": "123456"
-  },
-  {
-    "id": "qwen3.8:27bs",
-    "label": "llama.cpp-qwen3.8-27bs",
-    "base_url": "http://127.0.0.1:8082/v1",
-    "model": "Qwen3.5-4B-MLX-8bit",
     "api_key": "123456"
   }
 ]

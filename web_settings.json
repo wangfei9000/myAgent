@@ -1,5 +1,5 @@
 {
-  "provider": "qwen3.8:27bs",
+  "provider": "deepseek",
   "permission": "accept-edits",
   "max_rounds": 990,
   "timeout": 300

@@ -1,6 +1,7 @@
 const messageInput = document.querySelector("#message");
 const taskForm = document.querySelector("#task-form");
 const startButton = document.querySelector("#start");
+const followUpButton = document.querySelector("#follow-up");
 const resetButton = document.querySelector("#reset");
 const statusNode = document.querySelector("#status");
 const skillList = document.querySelector("#skill-list");
@@ -174,6 +175,7 @@ function renderRun(run) {
   if (tracksRun(run)) paintPanel(activePanel, run);
   const busy = run.running;
   startButton.disabled = busy;
+  followUpButton.disabled = busy || !run.history;
   resetButton.disabled = busy;
   messageInput.disabled = busy;
   for (const input of skillList.querySelectorAll("input")) input.disabled = busy;
@@ -181,7 +183,7 @@ function renderRun(run) {
   roundsInput.disabled = busy;
   permissionSelect.disabled = busy;
   timeoutInput.disabled = busy;
-  startButton.textContent = busy ? "执行中" : "运行";
+  startButton.textContent = busy ? "执行中" : "运行新任务";
   if (busy) setStatus("执行中", "running");
   else if (tracksRun(run) && run.error) setStatus("失败", "error");
   else if (tracksRun(run) && run.reply) setStatus("已完成");
@@ -394,10 +396,13 @@ taskForm.addEventListener("submit", async (event) => {
   const message = messageInput.value.trim();
   if (!message) return;
   const skills = selectedSkills();
+  const followUp = event.submitter === followUpButton;
+  const couldFollowUp = !followUpButton.disabled;
   stickToBottom = true;
   activePanel = createRunPanel("");
   activePanel.ready = false;
   startButton.disabled = true;
+  followUpButton.disabled = true;
   setStatus("正在开始", "running");
   try {
     const payload = await readJson(await fetch("/api/chat", {
@@ -406,6 +411,7 @@ taskForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({
         message,
         skill: skills.join(","),
+        follow_up: followUp,
       }),
     }));
     activePanel.logFile = payload.log_file || "";
@@ -421,6 +427,7 @@ taskForm.addEventListener("submit", async (event) => {
     }
     setStatus(error.message, "error");
     startButton.disabled = false;
+    followUpButton.disabled = !couldFollowUp;
   }
 });
 

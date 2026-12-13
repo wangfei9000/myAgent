@@ -7,6 +7,10 @@
     "postgres": {
       "command": "python3",
       "args": ["-m", "agent_runtime.postgres_mcp"]
+    },
+    "cua": {
+      "command": "/Users/edy/.local/bin/cua-driver",
+      "args": ["mcp"]
     }
   }
 }

@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-model",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="把发给模型和模型返回的文字写入 logs/model.log，默认开启；--no-log-model 关闭",
+        help="把发给模型和模型返回的全部内容合并写入本次任务日志 logs/<编号>.log，默认开启",
     )
     return parser
 
@@ -367,6 +367,8 @@ def use_provider(agent, provider_id: str | None) -> str | None:
     client = agent.client
     if not hasattr(client, "model"):
         return "当前运行时不能切换服务"
+    if hasattr(client, "context_window"):
+        client.context_window = preset.get("context_window")
     origin = STATE.get("origin") or {}
     origin_id = match_provider(str(origin.get("base_url") or ""), str(origin.get("model") or ""))
     if provider_id == origin_id and origin.get("model"):
@@ -510,21 +512,32 @@ def next_run_log(directory: Path | None = None) -> Path:
         return path
 
 
-def format_run_log(agent, message: str, skill: str | None, reply: str, error: str, log_from: int) -> str:
+def format_run_header(agent, message: str, skill: str | None, follow_up: bool) -> str:
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     lines = [
         f"===== {stamp} 任务 =====",
+        f"模型：{getattr(agent.client, 'model', '未指定')}；模式：{'继续追问' if follow_up else '新任务'}",
         f"技能：{skill or '未选择'}",
         "查询：",
         message,
         "",
     ]
+    return "\n".join(lines) + "\n"
+
+
+def format_run_footer(agent, reply: str, error: str, log_from: int) -> str:
+    lines = ["===== 任务执行摘要 ====="]
     lines.extend(agent.logs[log_from:])
     if error:
         lines.extend(["", error])
     elif reply:
         lines.extend(["", reply])
-    return "\n".join(lines).rstrip() + "\n"
+    return "\n" + "\n".join(lines).rstrip() + "\n"
+
+
+def format_run_log(agent, message: str, skill: str | None, reply: str, error: str,
+                   log_from: int, follow_up: bool) -> str:
+    return format_run_header(agent, message, skill, follow_up) + format_run_footer(agent, reply, error, log_from)
 
 
 def start_chat(
@@ -534,7 +547,10 @@ def start_chat(
     permission: str | None,
     max_rounds: int | None,
     provider: str | None = None,
+    follow_up: bool = False,
 ) -> str | None:
+    if not isinstance(follow_up, bool):
+        return "follow_up 必须是布尔值"
     if permission is not None and permission not in PERMISSION_MODES:
         return "未知权限模式"
     if max_rounds is not None and (max_rounds < 1 or max_rounds > 1000):
@@ -543,6 +559,8 @@ def start_chat(
     with STATE_CHANGED:
         if STATE["running"]:
             return "已有任务在执行"
+        if follow_up and not agent.history:
+            return "没有可继续的对话，请先运行新任务"
         provider_error = use_provider(agent, provider)
         if provider_error:
             return provider_error
@@ -569,8 +587,20 @@ def start_chat(
         global STATE_VERSION
         reply = ""
         error = ""
+        client = getattr(agent, "client", None)
         try:
+            try:
+                log_path.write_text(
+                    format_run_header(agent, message, skill, follow_up),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
+            if hasattr(client, "log_path"):
+                client.log_path = log_path
             with CHAT_LOCK:
+                if not follow_up:
+                    agent.reset_conversation()
                 reply = agent.chat(message, skill=skill)
             with STATE_CHANGED:
                 STATE["reply"] = reply
@@ -583,11 +613,11 @@ def start_chat(
                 STATE_VERSION += 1
                 STATE_CHANGED.notify_all()
         finally:
+            if hasattr(client, "log_path"):
+                client.log_path = None
             try:
-                log_path.write_text(
-                    format_run_log(agent, message, skill, reply, error, log_from),
-                    encoding="utf-8",
-                )
+                with log_path.open("a", encoding="utf-8") as handle:
+                    handle.write(format_run_footer(agent, reply, error, log_from))
             except OSError:
                 pass
             with STATE_CHANGED:
@@ -695,7 +725,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     self._json(400, {"error": "轮次不是整数"})
                     return
-            error = start_chat(agent, message, skill, permission, max_rounds, provider)
+            error = start_chat(agent, message, skill, permission, max_rounds, provider,
+                               follow_up=body.get("follow_up", False))
             if error == "已有任务在执行":
                 self._json(409, {"error": error})
                 return
@@ -743,7 +774,7 @@ class Handler(BaseHTTPRequestHandler):
                 if STATE["running"]:
                     self._json(409, {"error": "任务执行中，不能清空"})
                     return
-                agent.history.clear()
+                agent.reset_conversation()
                 STATE["started"] = False
                 STATE["reply"] = ""
                 STATE["error"] = ""
@@ -891,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
             max_rounds=args.max_rounds,
             timeout=args.timeout,
             enable_mcp=not args.no_mcp,
-            log_model=args.log_model,
+            log_model=False,
         )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -914,8 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"http://{args.host}:{args.port}  工作区 {agent.root}")
     if archived:
         print(f"上一份模型日志 {archived.name}")
-    if args.log_model:
-        print(f"模型日志 {log_root / 'logs' / 'model.log'}")
+    print(f"任务日志 {log_root / 'logs'}（含每次大模型请求与返回）")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

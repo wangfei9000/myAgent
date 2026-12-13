@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import browser, java_code, skill_exec, subagent, workspace
+from .context import TOOL_NUDGE, message_groups
 from .config import (
     MAX_TOOL_CHARS,
     PERMISSION_MODES,
@@ -72,6 +73,12 @@ class Agent:
 
     def close(self) -> None:
         self.mcp.close()
+
+    def reset_conversation(self) -> None:
+        self.history.clear()
+        self.read_state.clear()
+        self._last_page_url = ""
+        # MCP 连接、截图序号和运行日志属于工作区，不属于上一段对话。
 
     def emit(self, text: str) -> None:
         self.logs.append(text)
@@ -277,7 +284,7 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
                     self.history.append(
                         {
                             "role": "user",
-                            "content": "你这一轮没有调用工具，任务还没做完。请立刻调用下一个工具，不要只用文字描述。",
+                            "content": TOOL_NUDGE,
                         }
                     )
                     self.emit(f"[第 {round_index} 轮] 未调用工具，继续下一轮")
@@ -294,8 +301,14 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
                 else:
                     self._last_call_signature = signature
                     self._consecutive_repeats = 1
-                shown = json.dumps(call["arguments"], ensure_ascii=False)
-                self.emit(f"[第 {round_index} 轮] 调用 {call['name']} {clip(shown, 240)}")
+                arguments = call["arguments"] if isinstance(call["arguments"], dict) else {}
+                sql_text = arguments.get("sql") if isinstance(arguments, dict) else None
+                if isinstance(sql_text, str) and sql_text.strip():
+                    self.emit(f"[第 {round_index} 轮] 调用 {call['name']}")
+                    self.emit("SQL:\n" + sql_text.strip())
+                else:
+                    shown = json.dumps(call["arguments"], ensure_ascii=False)
+                    self.emit(f"[第 {round_index} 轮] 调用 {call['name']} {clip(shown, 240)}")
                 watches_files = call["name"] in {"write_file", "edit_file", "run_shell"}
                 before_files = workspace.file_stamps(self.root) if watches_files else {}
                 if self._consecutive_repeats >= 4:
@@ -323,11 +336,18 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
 
     def compact(self) -> str:
         compacted = []
-        for message in self.history[-8:]:
-            if message.get("role") == "tool" and len(message.get("content", "")) > 500:
-                compacted.append({**message, "content": message["content"][:500] + "\n...[compacted]"})
-            else:
-                compacted.append(message)
+        groups = message_groups(self.history)
+        start = max(0, len(groups) - 8)
+        task = next((i for i in range(min(start + 1, len(groups)) - 1, -1, -1)
+                     if groups[i][0]["role"] == "user" and groups[i][0]["content"] != TOOL_NUDGE), None)
+        for i, group in enumerate(groups):
+            if i < start and i != task:
+                continue
+            for message in group:
+                if message.get("role") == "tool" and len(message.get("content", "")) > 500:
+                    compacted.append({**message, "content": message["content"][:500] + "\n...[compacted]"})
+                else:
+                    compacted.append(message)
         self.history = compacted
         return f"上下文已折叠，保留最近 {len(self.history)} 条消息。"
 
@@ -580,6 +600,7 @@ def create_agent(
             model=provider["model"],
             timeout=timeout,
             log_path=log_path,
+            context_window=provider.get("context_window"),
         )
     return Agent(
         root=root_path,
