@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import browser, java_code, skill_exec, subagent, workspace
-from .context import TOOL_NUDGE, message_groups
+from .context import TOOL_NUDGE, mcp_server_from_tool_name, message_groups
 from .config import (
     MAX_TOOL_CHARS,
     PERMISSION_MODES,
@@ -65,10 +65,15 @@ class Agent:
         self._consecutive_repeats = 0
         self._last_page_url = ""
         self._screenshot_seq = 0
+        # 本轮要连接并交给模型的 MCP。空集合表示不加载。
+        self.mcp_servers: set[str] = set()
+        self._protected_mcp_servers: set[str] = set()
         self.screenshot_dir = "screenshots/model"
         self.mcp = McpManager(self.root)
-        self._mcp_ready = not enable_mcp
         self.skills = discover_skills(self.root, self.user_skill_dir)
+        self.selected_skills: set[str] = set()
+        # all：命令行列出全部技能。selected：网页只提交勾选的技能；没勾选时不列清单，检索到再提交。
+        self.skill_exposure = "all"
         self.tool_map = {tool.name: tool for tool in self._build_tools()}
 
     def close(self) -> None:
@@ -77,8 +82,9 @@ class Agent:
     def reset_conversation(self) -> None:
         self.history.clear()
         self.read_state.clear()
+        self.selected_skills = set()
         self._last_page_url = ""
-        # MCP 连接、截图序号和运行日志属于工作区，不属于上一段对话。
+        # MCP 选择、连接、截图序号和运行日志属于本次运行，不属于上一段对话。
 
     def emit(self, text: str) -> None:
         self.logs.append(text)
@@ -105,11 +111,31 @@ class Agent:
         return None
 
     def ensure_mcp(self) -> None:
-        if self._mcp_ready:
+        if not self.enable_mcp:
             return
-        self._mcp_ready = True
-        for note in self.mcp.load_and_connect():
+        for note in self.mcp.connect_named(self.mcp_servers):
             self.emit(note)
+
+    def use_mcp(self, names: set[str]) -> str | None:
+        """按名单加载 MCP。不在 .mcp.json 里的名称会拒绝，不会顺带启动其它服务。"""
+        if names and not self.enable_mcp:
+            return "当前进程没有启用 MCP"
+        configured = self.mcp.configured_names()
+        unknown = [name for name in names if name not in configured]
+        if unknown:
+            known = "、".join(configured) or "无"
+            return f"未知 MCP：{'、'.join(unknown)}。可选：{known}"
+        self.mcp_servers = set(names)
+        self._protected_mcp_servers = set(names)
+        self._publish_mcp_scope()
+        return None
+
+    def _publish_mcp_scope(self) -> None:
+        client = self.client
+        if client is None or not hasattr(client, "required_mcp_servers"):
+            return
+        protected = self._protected_mcp_servers
+        client.required_mcp_servers = set(protected) if protected else None
 
     def visible_tools(self) -> list[Tool]:
         self.ensure_mcp()
@@ -126,6 +152,9 @@ class Agent:
         tools = [self.tool_map[name] for name in names]
         if self.allowed_tools is None and self.permission_mode != "plan":
             for spec in self.mcp.definitions:
+                server = str(spec.get("server") or "") or mcp_server_from_tool_name(str(spec.get("name") or ""))
+                if server not in self.mcp_servers:
+                    continue
                 tools.append(
                     Tool(spec["name"], spec["description"], spec["parameters"], self._mcp_handler)
                 )
@@ -184,13 +213,24 @@ class Agent:
         except Exception as exc:
             return f"工具执行失败：{type(exc).__name__}: {exc}"
 
+    def _skills_for_prompt(self) -> list:
+        """命令行列出全部技能。网页只列出勾选的技能；没勾选时不列清单。"""
+        if self.skill_exposure == "selected":
+            if not self.selected_skills:
+                return []
+            return [skill for skill in self.skills if skill.name in self.selected_skills]
+        return list(self.skills)
+
     def system_prompt_text(self) -> str:
         if self.system_override:
             return self.system_override
-        if self.skills:
+        visible = self._skills_for_prompt()
+        if visible:
             skill_lines = "\n".join(
-                f"- {skill.name}: {skill.description or '无描述'}" for skill in self.skills
+                f"- {skill.name}: {skill.description or '无描述'}" for skill in visible
             )
+        elif self.skill_exposure == "selected":
+            skill_lines = "（本次未选择。需要时再提交对应技能，不要假定未给出的技能。）"
         else:
             skill_lines = "（暂无。把 SKILL.md 放到 skills/<名称>/ 即可）"
         return f"""你是工作区里的通用 Agent。你只负责推理和提出工具调用；读写文件、执行命令、加载技能、调用 MCP 和派子 Agent 都由运行时完成，并先做权限检查。
@@ -205,7 +245,7 @@ class Agent:
 - 涉及当前工作区的事实时先读文件或搜索，不要凭空编造。
 - 修改已有文件前必须先 read_file；edit_file 的原文必须能唯一匹配。
 - 路径必须留在工作区内。密钥文件不可读、不可写。
-- 需要可复用方法时调用 skill。inline 返回 SKILL.md 正文；fork 开一个只读子任务按技能执行。
+- 需要可复用方法时调用 skill。inline 返回 SKILL.md 正文；fork 开一个只读子任务按技能执行。只使用本次给出的技能，不要调用没有给出的技能。
 - 大范围找代码时调用 agent，类型用 explore，避免把无关文件堆进当前对话。
 - 拿到足够结果后直接回答，不要重复同一个工具调用。
 - 用简体中文回答。
@@ -226,6 +266,8 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
             skill_names = [str(part).strip() for part in skill if str(part).strip()]
         else:
             skill_names = []
+        if self.depth == 0:
+            self.selected_skills = set(skill_names)
         # java_code 由运行时编排：列文件 → 逐文件独立调用模型 → 整份报告综合分析。
         if "java_code" in skill_names:
             if len(skill_names) > 1:
@@ -248,6 +290,7 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
                 loaded_parts.append(loaded)
             content = user_text + "\n\n" + "\n\n".join(loaded_parts)
         elif augment_skills:
+            # 没有指定技能时，只附上检索到的少量候选，不把全部技能塞进这次请求。
             self.refresh_skills()
             hint = format_skill_hits(retrieve_skills(self.skills, user_text))
             if hint:
@@ -259,6 +302,11 @@ MCP 工具会以 mcp__服务器__工具名 出现在工具列表里。"""
             self.emit(f"[第 {round_index} 轮] 正在请求模型...")
             try:
                 turn = self.client.complete(self._request_messages(), self.tool_schemas())
+                omitted = list(getattr(self.client, "omitted_mcp_servers", None) or [])
+                if omitted:
+                    note = "上下文放不下这些 MCP 服务，本轮未附带：" + "、".join(omitted)
+                    if note not in self.logs:
+                        self.emit(note)
             except Exception as exc:
                 self._write_failure_report(user_text, skill_names, exc)
                 raise

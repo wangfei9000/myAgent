@@ -25,6 +25,7 @@ from agent_runtime.agent import create_agent
 from agent_runtime.browser import archive_previous_run
 from agent_runtime.pg import databases_path, load_databases
 from agent_runtime.config import PERMISSION_MODES, SKIP_DIRS, load_providers, script_dir
+from agent_runtime.mcp import parse_mcp_list
 from agent_runtime.util import is_secret_path, load_dotenv, open_request
 
 WEB_DIR = script_dir() / "web"
@@ -514,10 +515,12 @@ def next_run_log(directory: Path | None = None) -> Path:
 
 def format_run_header(agent, message: str, skill: str | None, follow_up: bool) -> str:
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    loaded = [name for name in agent.mcp.configured_names() if name in agent.mcp_servers]
     lines = [
         f"===== {stamp} 任务 =====",
         f"模型：{getattr(agent.client, 'model', '未指定')}；模式：{'继续追问' if follow_up else '新任务'}",
         f"技能：{skill or '未选择'}",
+        f"MCP：{'、'.join(loaded) if loaded else '未选择'}",
         "查询：",
         message,
         "",
@@ -540,6 +543,18 @@ def format_run_log(agent, message: str, skill: str | None, reply: str, error: st
     return format_run_header(agent, message, skill, follow_up) + format_run_footer(agent, reply, error, log_from)
 
 
+def mcp_selection(raw) -> tuple[list[str] | None, str | None]:
+    if raw is None or raw == "":
+        return [], None
+    if isinstance(raw, str):
+        values = [raw]
+    elif isinstance(raw, list):
+        values = [str(item) for item in raw]
+    else:
+        return None, "MCP 需要是名称列表"
+    return parse_mcp_list(values), None
+
+
 def start_chat(
     agent,
     message: str,
@@ -548,6 +563,7 @@ def start_chat(
     max_rounds: int | None,
     provider: str | None = None,
     follow_up: bool = False,
+    mcp=None,
 ) -> str | None:
     if not isinstance(follow_up, bool):
         return "follow_up 必须是布尔值"
@@ -564,8 +580,15 @@ def start_chat(
         provider_error = use_provider(agent, provider)
         if provider_error:
             return provider_error
+        selected, mcp_error = mcp_selection(mcp)
+        if mcp_error:
+            return mcp_error
+        mcp_error = agent.use_mcp(set(selected or []))
+        if mcp_error:
+            return mcp_error
         if permission is not None:
             agent.permission_mode = permission
+        agent.skill_exposure = "selected"
         if max_rounds is not None:
             agent.max_rounds = max_rounds
         try:
@@ -670,6 +693,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/files/content":
             self._file_content(agent)
             return
+        if path == "/api/mcp":
+            self._json(200, {"servers": agent.mcp.catalog()})
+            return
         if path == "/api/skills":
             agent.refresh_skills()
             self._json(
@@ -713,6 +739,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "缺少 message"})
                 return
             skill = str(body.get("skill") or "").strip() or None
+            mcp = body.get("mcp", "")
             provider = body.get("provider")
             provider = str(provider) if provider else None
             permission = body.get("permission")
@@ -726,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "轮次不是整数"})
                     return
             error = start_chat(agent, message, skill, permission, max_rounds, provider,
-                               follow_up=body.get("follow_up", False))
+                               follow_up=body.get("follow_up", False), mcp=mcp)
             if error == "已有任务在执行":
                 self._json(409, {"error": error})
                 return

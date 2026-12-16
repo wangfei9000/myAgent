@@ -227,6 +227,25 @@ PLAYWRIGHT_INTERNAL_TOOLS = {
     "browser_evaluate",
 }
 PLAYWRIGHT_RESULT_CHARS = 16000
+MCP_LABELS = {
+    "playwright": "浏览器",
+    "postgres": "数据库",
+    "cua": "桌面",
+}
+
+
+def parse_mcp_list(values: list[str] | None) -> list[str]:
+    """把重复参数和逗号分隔的名称收成一份去重列表，保留填写顺序。"""
+    names: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        for part in str(value).split(","):
+            name = part.strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            names.append(name)
+    return names
 
 
 class McpManager:
@@ -235,14 +254,32 @@ class McpManager:
         self.connections: dict[str, McpConnection] = {}
         self.routes: dict[str, tuple[str, str]] = {}
         self.definitions: list[dict[str, Any]] = []
-        self.connected = False
+
+    def configured_names(self) -> list[str]:
+        return list(self._load_configs())
+
+    def catalog(self) -> list[dict[str, str]]:
+        return [
+            {"name": name, "label": MCP_LABELS.get(name, name)}
+            for name in self.configured_names()
+        ]
+
+    def connect_named(self, names: set[str]) -> list[str]:
+        """只连接名单里的服务。已经连上的不重复启动。"""
+        if not names:
+            return []
+        configs = self._load_configs()
+        pending = {
+            name: configs[name]
+            for name in configs
+            if name in names and name not in self.connections
+        }
+        if not pending:
+            return []
+        return self.connect_configs(pending)
 
     def load_and_connect(self) -> list[str]:
-        if self.connected:
-            return []
-        self.connected = True
-        notes = self.connect_configs(self._load_configs())
-        return notes
+        return self.connect_named(set(self.configured_names()))
 
     def connect_configs(self, configs: dict[str, dict]) -> list[str]:
         notes: list[str] = []
@@ -280,6 +317,7 @@ class McpManager:
                 self.definitions.append(
                     {
                         "name": exposed,
+                        "server": name,
                         "description": description.strip().splitlines()[0][:240],
                         "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
                     }

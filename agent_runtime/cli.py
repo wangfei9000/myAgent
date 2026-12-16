@@ -9,6 +9,7 @@ from pathlib import Path
 from .agent import Agent, create_agent
 from .browser import archive_previous_run
 from .config import PERMISSION_MODES, script_dir
+from .mcp import parse_mcp_list
 from .util import load_dotenv
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,8 +40,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--skill", default=None, help="按名称执行一个 SKILL.md，例如 project_brief")
     parser.add_argument("--resume", action="store_true", help="恢复 sessions/latest.json")
-    parser.add_argument("--no-mcp", action="store_true")
+    parser.add_argument("--no-mcp", action="store_true", help="不加载任何 MCP")
+    parser.add_argument(
+        "--mcp",
+        action="append",
+        default=None,
+        help="要加载的 MCP，可重复或用逗号分隔，例如 playwright、postgres、cua。不传则不加载",
+    )
     return parser
+
+
+def mcp_names_from_args(args: argparse.Namespace) -> list[str]:
+    if args.no_mcp:
+        return []
+    return parse_mcp_list(args.mcp)
 
 
 def resolve_mode(args: argparse.Namespace) -> str:
@@ -114,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.prompt_file and args.prompt:
         parser.error("不能同时指定位置提示词和 --prompt 文件")
+    if args.no_mcp and args.mcp:
+        parser.error("不能同时指定 --no-mcp 和 --mcp")
     mode = resolve_mode(args)
     root = Path(args.root or script_dir()).resolve()
     log_root = script_dir()
@@ -130,8 +145,13 @@ def main(argv: list[str] | None = None) -> int:
             enable_mcp=not args.no_mcp,
             log_model=args.log_model,
         )
+        mcp_error = agent.use_mcp(set(mcp_names_from_args(args)))
+        if mcp_error:
+            raise ValueError(mcp_error)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
+        if "agent" in locals():
+            agent.close()
         return 2
     try:
         model_name = getattr(agent.client, "model", "scripted")
@@ -140,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         skill_names = ", ".join(item.name for item in agent.skills) or "无"
         print(f"模型 {model_name}  接口 {base_url}  权限 {mode}  工作区 {agent.root}")
         print(f"技能 {skill_names}")
+        loaded = [name for name in agent.mcp.configured_names() if name in agent.mcp_servers]
+        print("MCP " + ("、".join(loaded) if loaded else "未加载"))
         if archived:
             print(f"上一份模型日志 {archived.name}，截图 screenshots/{archived.stem}/")
         if args.log_model:

@@ -30,6 +30,14 @@
     "api_key": "123456"
   },
   {
+    "id": "kenzan-gemma-4-31b",
+    "label": "kenzan-gemma-4-31b",
+    "base_url": "http://127.0.0.1:8082/v1",
+    "model": "./kenzan-gemma-4-31b/Kenzan-Gemma-4-31B-PinGrid-M6-16G.gguf",
+    "context_window": 16384,
+    "api_key": "123456"
+  },
+  {
     "id": "ollama",
     "label": "ollama-qwen3.5:9b",
     "base_url": "http://127.0.0.1:11434/v1",
@@ -42,6 +50,14 @@
     "label": "llama.cpp-qwen3.5:9b",
     "base_url": "http://127.0.0.1:8081/v1",
     "model": "qwen3.5:9b",
+    "api_key": "123456"
+  },
+  {
+    "id": "window",
+    "label": "qwen3.8:27b",
+    "base_url": "http://127.0.0.1:8084/v1",
+    "model": "qwen3.8:27b",
+    "context_window": 131072,
     "api_key": "123456"
   }
 ]

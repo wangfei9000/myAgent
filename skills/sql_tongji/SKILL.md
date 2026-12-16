@@ -6,7 +6,7 @@ when-to-use: 用户要统计客户接口调用量、按月份汇总 component_lo
 
 用 `mcp__postgres__query` 执行下面这一条只读 SQL。参数名是 `sql`。
 
-连接只用 `databases.json` 里当前选中的库。不要读环境变量或 `.env`，不要写出连接串。
+连接固定使用 `myAgent/databases.json` 里当前选中的库，由 `mcp__postgres__query` 自己读取。这个文件不在工作区。不要 `read_file`、`list_files` 或搜索 `databases.json`，不要读环境变量或 `.env`，不要写出连接串。直接提交下面这一条 SQL。
 
 只发送这一条 `SELECT`。工具返回里出现「查询失败」「连接失败」「已拒绝」时，把原文告诉用户，不要改 SQL 重试。`plan` 模式不能查库。
 

@@ -15,6 +15,19 @@ def skill_by_name(agent, name: str) -> Skill | None:
             return skill
     return None
 
+def selected_skill_names(agent) -> set[str]:
+    return set(getattr(agent, "selected_skills", ()) or ())
+
+def selection_block(agent, name: str) -> str | None:
+    """网页已勾选技能时，只允许加载这些技能。没勾选时，等模型调用 skill 再提交那一个。"""
+    if getattr(agent, "skill_exposure", "all") != "selected":
+        return None
+    selected = selected_skill_names(agent)
+    if not selected or name in selected:
+        return None
+    allowed = "、".join(sorted(selected))
+    return f"本次只使用已选技能：{allowed}。不要改用 {name}。"
+
 def execute_skill(agent, args: dict[str, Any]) -> str:
     agent.refresh_skills()
     name = str(args.get("name") or "")
@@ -26,6 +39,9 @@ def execute_skill(agent, args: dict[str, Any]) -> str:
         else:
             names = ", ".join(item.name for item in agent.skills) or "无"
             return f"没有名为 {name} 的技能。当前技能：{names}"
+    blocked = selection_block(agent, skill.name)
+    if blocked:
+        return blocked
     mode = str(args.get("mode") or "inline")
     if mode == "fork" and agent.depth >= 1:
         mode = "inline"

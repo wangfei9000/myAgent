@@ -10,12 +10,16 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 from urllib.parse import urlparse
 
-from .context import fit_messages
+from .context import fit_request
 from .util import open_request, parse_arguments
+
+# 对端还没返回任何内容就把连接关掉时，同一条请求最多再发 2 次。
+# 这时工具还没执行，重发不会重复点击或写文件。超时和 HTTP 错误不重试。
+DISCONNECT_RETRIES = 2
 
 @dataclass
 class ModelTurn:
@@ -41,8 +45,12 @@ class OpenAIClient:
         self.timeout = timeout
         self.log_path = log_path
         self.context_window = context_window
+        # 这些 MCP 服务是当前技能要用的，超预算时不能为了塞进窗口而丢掉。
+        self.required_mcp_servers: set[str] | None = None
+        self.omitted_mcp_servers: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelTurn:
+        self.omitted_mcp_servers = []
         window = self.context_window
         if window is None and urlparse(self.base_url).hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
             window = 32768
@@ -53,7 +61,7 @@ class OpenAIClient:
         # 模型和服务端实际 n_ctx 可能不同；仅在服务端明确拒绝上下文时重新预算一次。
         reserve = min(4096, window // 4)
         budget = window - reserve
-        view, estimate = fit_messages(messages, tools, budget)
+        view, tools, estimate, dropped = self._fit(messages, tools, budget)
         try:
             return self._send(view, tools, reserve, estimate, budget)
         except _ContextOverflow as exc:
@@ -63,8 +71,15 @@ class OpenAIClient:
                          (window - reserve) * estimate // exc.prompt_tokens * 9 // 10)
             if reserve < 1 or budget <= 0:
                 raise
-            view, estimate = fit_messages(messages, tools, budget)
+            view, tools, estimate, dropped = self._fit(messages, tools, budget)
             return self._send(view, tools, reserve, estimate, budget)
+
+    def _fit(self, messages: list[dict], tools: list[dict], budget: int):
+        view, kept, estimate, dropped = fit_request(
+            messages, tools, budget, self.required_mcp_servers
+        )
+        self.omitted_mcp_servers = dropped
+        return view, kept, estimate, dropped
 
     def _send(self, messages: list[dict], tools: list[dict], reserve: int | None = None,
               estimate: int | None = None, budget: int | None = None) -> ModelTurn:
@@ -97,53 +112,74 @@ class OpenAIClient:
         stats = f"模型：{self.model}"
         if estimate is not None:
             stats += f"；估算输入 {estimate}/{budget} tokens，输出上限 {reserve}"
+        if self.omitted_mcp_servers:
+            stats += "；未附带 MCP：" + "、".join(self.omitted_mcp_servers)
         self._write_model_log(
             "发送",
             stats + "\n" + self._sent_text(messages, tools),
             context_chars=len(data.decode("utf-8")),
         )
         started = monotonic()
-        try:
-            with open_request(request, self.timeout, url) as response:
-                if body["stream"]:
-                    turn = self._read_stream(response)
+        attempts = DISCONNECT_RETRIES + 1
+        last_disconnect: ConnectionError | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                with open_request(request, self.timeout, url) as response:
+                    if body["stream"]:
+                        turn = self._read_stream(response)
+                    else:
+                        payload = json.loads(response.read().decode("utf-8"))
+                        turn = self._turn_from_message(payload["choices"][0]["message"])
+            except TimeoutError as exc:
+                error = RuntimeError(f"模型 {self.model} 在 {self.timeout:.0f} 秒内没有新输出。"
+                                     "可对照本轮输入大小和同一时间的模型服务日志排查。")
+                self._write_model_log("返回", str(error))
+                raise error from exc
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")[:500]
+                error = RuntimeError(f"模型接口返回 {exc.code}：{detail}")
+                self._write_model_log("返回", str(error))
+                if exc.code == 400:
+                    try:
+                        info = json.loads(detail)["error"]
+                        if info.get("type") == "exceed_context_size_error":
+                            window, tokens = int(info["n_ctx"]), int(info["n_prompt_tokens"])
+                            if window > 0 and tokens > 0:
+                                raise _ContextOverflow(str(error), window, tokens) from exc
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        pass
+                raise error from exc
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, ssl.SSLError):
+                    error = RuntimeError(f"无法校验模型接口 {self.base_url} 的证书：{exc.reason}")
                 else:
-                    payload = json.loads(response.read().decode("utf-8"))
-                    turn = self._turn_from_message(payload["choices"][0]["message"])
-        except TimeoutError as exc:
-            error = RuntimeError(f"模型 {self.model} 在 {self.timeout:.0f} 秒内没有新输出。"
-                                 "可对照本轮输入大小和同一时间的模型服务日志排查。")
-            self._write_model_log("返回", str(error))
-            raise error from exc
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:500]
-            error = RuntimeError(f"模型接口返回 {exc.code}：{detail}")
-            self._write_model_log("返回", str(error))
-            if exc.code == 400:
-                try:
-                    info = json.loads(detail)["error"]
-                    if info.get("type") == "exceed_context_size_error":
-                        window, tokens = int(info["n_ctx"]), int(info["n_prompt_tokens"])
-                        if window > 0 and tokens > 0:
-                            raise _ContextOverflow(str(error), window, tokens) from exc
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    pass
-            raise error from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, ssl.SSLError):
-                error = RuntimeError(f"无法校验模型接口 {self.base_url} 的证书：{exc.reason}")
+                    error = RuntimeError(
+                        f"无法连接模型接口 {self.base_url}：{exc.reason}。"
+                        "若使用本机 Ollama，请先执行 ollama serve，并确认模型支持工具调用。"
+                    )
+                self._write_model_log("返回", str(error))
+                raise error from exc
+            except ConnectionError as exc:
+                last_disconnect = exc
+                if attempt < attempts:
+                    wait = attempt
+                    self._write_model_log(
+                        "重试",
+                        f"模型 {self.model} 在 {monotonic() - started:.1f} 秒后断开连接：{exc}。"
+                        f"对端没有返回内容，{wait} 秒后原样重发（第 {attempt}/{DISCONNECT_RETRIES} 次）。",
+                    )
+                    sleep(wait)
+                    continue
             else:
-                error = RuntimeError(
-                    f"无法连接模型接口 {self.base_url}：{exc.reason}。"
-                    "若使用本机 Ollama，请先执行 ollama serve，并确认模型支持工具调用。"
-                )
-            self._write_model_log("返回", str(error))
-            raise error from exc
-        except ConnectionError as exc:
-            self._write_model_log("返回", f"模型 {self.model} 在 {monotonic() - started:.1f} 秒后断开连接：{exc}")
-            raise
-        self._write_model_log("返回", f"耗时 {monotonic() - started:.1f} 秒\n" + self._returned_text(turn))
-        return turn
+                self._write_model_log("返回", f"耗时 {monotonic() - started:.1f} 秒\n" + self._returned_text(turn))
+                return turn
+        assert last_disconnect is not None
+        message = (
+            f"模型 {self.model} 在 {monotonic() - started:.1f} 秒后断开连接：{last_disconnect}。"
+            f"已原样重发 {DISCONNECT_RETRIES} 次，对端仍没有返回内容。"
+        )
+        self._write_model_log("返回", message)
+        raise ConnectionError(message) from last_disconnect
 
     def _turn_from_message(self, message: dict[str, Any]) -> ModelTurn:
         calls = []

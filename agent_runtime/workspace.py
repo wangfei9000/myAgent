@@ -58,8 +58,19 @@ def authorize_shell(command: str) -> str | None:
             return f"权限拒绝：禁止执行 {program}"
     return None
 
+def reject_databases_file(raw: str) -> None:
+    """连接文件固定在 myAgent/databases.json，不从工作区读取。"""
+    if Path(str(raw).replace("\\", "/")).name == "databases.json":
+        raise PermissionError(
+            "databases.json 固定在 myAgent/databases.json，不在工作区。"
+            "连接已由 mcp__postgres__query 使用其中当前选中的库，不要查找或读取这个文件，直接提交 SQL。"
+        )
+
+
 def read_file(agent, args: dict[str, Any]) -> str:
-    path = resolve_inside(agent, str(args.get("path", "")))
+    raw = str(args.get("path", ""))
+    reject_databases_file(raw)
+    path = resolve_inside(agent, raw)
     if not path.is_file():
         raise FileNotFoundError(path)
     lines = path.read_text(encoding="utf-8").splitlines()
@@ -85,7 +96,9 @@ def file_stamps(root: Path) -> dict[str, int]:
 
 
 def write_file(agent, args: dict[str, Any]) -> str:
-    path = resolve_inside(agent, str(args.get("path", "")))
+    raw = str(args.get("path", ""))
+    reject_databases_file(raw)
+    path = resolve_inside(agent, raw)
     if "content" not in args:
         raise ValueError("缺少 content")
     if path.exists():
@@ -102,7 +115,9 @@ def write_file(agent, args: dict[str, Any]) -> str:
     return f"已写入 {resolved.name} {resolved}"
 
 def edit_file(agent, args: dict[str, Any]) -> str:
-    path = resolve_inside(agent, str(args.get("path", "")))
+    raw = str(args.get("path", ""))
+    reject_databases_file(raw)
+    path = resolve_inside(agent, raw)
     if not path.is_file():
         raise FileNotFoundError(path)
     seen = agent.read_state.get(str(path))

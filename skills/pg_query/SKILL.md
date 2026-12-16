@@ -6,7 +6,7 @@ when-to-use: 用户要查 PostgreSQL、跑 SQL、看表结构、统计行数或�
 
 用 MCP 工具 `mcp__postgres__query` 执行一条只读 SQL。参数名是 `sql`。
 
-连接从项目根目录的 `databases.json` 读取，使用其中 `active` 的那一条。不要读环境变量，不要读 `.env`，不要在对话、SQL 或文件里写连接串，也不要打印。
+连接固定来自 `myAgent/databases.json` 里 `active` 的那一条，由 `mcp__postgres__query` 读取。文件不在工作区。不要读取、列出或搜索 `databases.json`，不要读环境变量，不要读 `.env`，不要在对话、SQL 或文件里写连接串，也不要打印。
 
 配置里没有可用连接时停下来，告诉用户到设置里新增数据库并保存。
 

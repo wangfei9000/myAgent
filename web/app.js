@@ -5,6 +5,7 @@ const followUpButton = document.querySelector("#follow-up");
 const resetButton = document.querySelector("#reset");
 const statusNode = document.querySelector("#status");
 const skillList = document.querySelector("#skill-list");
+const mcpList = document.querySelector("#mcp-list");
 const runLogs = document.querySelector("#run-logs");
 const planHint = document.querySelector("#plan-hint");
 const activeModel = document.querySelector("#active-model");
@@ -88,6 +89,10 @@ function selectedSkills() {
   return [...skillList.querySelectorAll("input:checked")].map((node) => node.value);
 }
 
+function selectedMcps() {
+  return [...mcpList.querySelectorAll("input:checked")].map((node) => node.value);
+}
+
 function renderSkills(skills) {
   const checked = new Set(selectedSkills());
   skillList.replaceChildren();
@@ -110,6 +115,31 @@ function renderSkills(skills) {
     name.textContent = skill.name;
     label.append(input, name);
     skillList.append(label);
+  }
+}
+
+function renderMcps(servers) {
+  const checked = new Set(selectedMcps());
+  mcpList.replaceChildren();
+  if (!servers.length) {
+    const empty = document.createElement("p");
+    empty.className = "field-hint";
+    empty.textContent = "没有配置 MCP。";
+    mcpList.append(empty);
+    return;
+  }
+  for (const server of servers) {
+    const label = document.createElement("label");
+    label.className = "skill-option";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = server.name;
+    input.checked = checked.has(server.name);
+    const name = document.createElement("span");
+    name.className = "skill-name";
+    name.textContent = server.label ? server.name + " · " + server.label : server.name;
+    label.append(input, name);
+    mcpList.append(label);
   }
 }
 
@@ -179,6 +209,7 @@ function renderRun(run) {
   resetButton.disabled = busy;
   messageInput.disabled = busy;
   for (const input of skillList.querySelectorAll("input")) input.disabled = busy;
+  for (const input of mcpList.querySelectorAll("input")) input.disabled = busy;
   saveButton.disabled = busy;
   roundsInput.disabled = busy;
   permissionSelect.disabled = busy;
@@ -411,6 +442,7 @@ taskForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({
         message,
         skill: skills.join(","),
+        mcp: selectedMcps(),
         follow_up: followUp,
       }),
     }));
@@ -549,15 +581,17 @@ testButton.addEventListener("click", async () => {
 async function boot() {
   showView(location.hash.slice(1) || "task");
   try {
-    const [payload, run, databases, skills] = await Promise.all([
+    const [payload, run, databases, skills, mcps] = await Promise.all([
       readJson(await fetch("/api/settings")),
       readJson(await fetch("/api/run")),
       readJson(await fetch("/api/databases")),
       readJson(await fetch("/api/skills")),
+      readJson(await fetch("/api/mcp")),
     ]);
     fillSettings(payload);
     fillDatabases(databases);
     renderSkills(skills.skills || []);
+    renderMcps(mcps.servers || []);
     renderRun(run);
     watchRun();
   } catch (error) {

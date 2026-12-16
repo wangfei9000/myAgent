@@ -70,6 +70,58 @@ def _fold_old_pages(groups: list[list[dict]]) -> int | None:
     return latest
 
 
+def mcp_server_from_tool_name(name: str) -> str | None:
+    parts = name.split("__")
+    if len(parts) >= 3 and parts[0] == "mcp" and parts[1]:
+        return parts[1]
+    return None
+
+
+def _tool_server(tool: dict) -> str | None:
+    if not isinstance(tool, dict):
+        return None
+    function = tool.get("function")
+    if isinstance(function, dict):
+        name = str(function.get("name") or "")
+    else:
+        name = str(tool.get("name") or "")
+    return mcp_server_from_tool_name(name)
+
+
+def _largest_mcp_server(tools: list[dict], keep: set[str] | None) -> str | None:
+    sizes: dict[str, int] = {}
+    for tool in tools:
+        server = _tool_server(tool)
+        if server is None or (keep is not None and server in keep):
+            continue
+        sizes[server] = sizes.get(server, 0) + _cost(tool)
+    if not sizes:
+        return None
+    return max(sizes, key=lambda name: (sizes[name], name))
+
+
+def fit_request(
+    messages: list[dict],
+    tools: list[dict],
+    budget: int,
+    keep_servers: set[str] | None = None,
+) -> tuple[list[dict], list[dict], int, list[str]]:
+    """装进预算。放不下时按整个 MCP 服务丢掉最大的那组，不改单个工具的参数。"""
+    current = list(tools)
+    dropped: list[str] = []
+    while True:
+        try:
+            view, estimate = fit_messages(messages, current, budget)
+        except ValueError:
+            server = _largest_mcp_server(current, keep_servers)
+            if server is None:
+                raise
+            current = [tool for tool in current if _tool_server(tool) != server]
+            dropped.append(server)
+            continue
+        return view, current, estimate, dropped
+
+
 def fit_messages(messages: list[dict], tools: list[dict], budget: int) -> tuple[list[dict], int]:
     """返回可发送的消息及估算的输入 tokens（包括工具定义和模板余量）。"""
     groups = message_groups(messages)

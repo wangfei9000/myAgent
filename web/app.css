@@ -137,6 +137,7 @@ button, select { cursor: pointer; }
 }
 .active-model strong, .database-source strong { color: var(--ink); font-weight: 600; }
 .skill-block { margin: 0; }
+.mcp-block { margin-top: 14px; }
 .skill-label { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
 .skill-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .skill-option {

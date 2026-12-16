@@ -85,6 +85,8 @@ def run_child(
         allowed_tools=allowed_tools,
         user_skill_dir=agent.user_skill_dir,
     )
+    child.selected_skills = set(getattr(agent, "selected_skills", ()) or ())
+    child.skill_exposure = getattr(agent, "skill_exposure", "all")
     agent.emit(f"[子 Agent {label}] 开始")
     try:
         answer = child.chat(task, augment_skills=False)
