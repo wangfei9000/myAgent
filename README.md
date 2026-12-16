@@ -21,7 +21,6 @@ python server.py --no-mcp
 python server.py --root /path/to/workspace --log-model
 python -m agent_runtime.cli --log-model --max-rounds 40 --skill oem3_page '先进行登录，然后点击建筑物菜单，搜索五栋大楼小区，然后打开小区详情，返回小区id'
 python -m agent_runtime.cli  --model qwen3.8:27bs  --log-model --max-rounds 900 --root /Users/edy/Downloads/work/newgitee/ksanatalk-server  --skill java_code
-
 ```
 
 | 参数 | 默认 | 作用 |
@@ -94,7 +93,7 @@ python -m agent_runtime.cli --resume
 
 启用预算时，每轮给输出预留窗口的四分之一（最多 4096 tokens），其余用于系统提示、任务、历史和工具定义。运行时用 UTF-8 字节估算输入，不依赖模型 tokenizer；只在请求视图中折叠过时的浏览器快照，必要时缩短工具结果、成组移除更早的调用。系统提示和当前任务不会被静默截断：必要输入仍然过大时会在发送前给出提示。如果服务端明确返回实际窗口和超限 token 数，会按该反馈重新预算，最多再请求一次；断连和 502 不会触发这个重试。开启模型日志后可查看每轮实际模型名、估算输入、预算和成功请求的耗时。
 
-启动时仍会读当前目录和工作区里的 `.env`，供数据库等其它配置使用。已经存在的环境变量不会被 `.env` 覆盖。
+数据库连接不读 `.env`，也不读 `DATABASE_URL`。
 
 ## 权限
 
@@ -104,7 +103,7 @@ python -m agent_runtime.cli --resume
 | `default` | 在工作区内改文件。不能执行 Shell，也不能在 plan 下调用 MCP |
 | `accept-edits` | 可以改文件，并执行单条命令 |
 
-Shell 不允许管道、重定向、命令替换，也不允许 `sudo`、`rm` 等危险程序。路径必须留在工作区内。`.env`、私钥和证书文件不可读、不可写。覆盖或编辑已有文件之前必须先 `read_file`；文件在读取后变过，要重新读。
+Shell 可用管道、重定向和 heredoc，仍禁止 `sudo`、`rm` 等危险程序。路径必须留在工作区内。`.env`、私钥、证书和 `databases.json` 不可通过工作区工具读写。覆盖或编辑已有文件之前必须先 `read_file`；文件在读取后变过，要重新读。
 
 ## 工具
 
@@ -124,9 +123,14 @@ Shell 不允许管道、重定向、命令替换，也不允许 `sudo`、`rm` �
 
 技能是带 frontmatter 的 `SKILL.md`。项目级放在 `skills/<名称>/`，用户级放在 `~/skills/<名称>/`。同名时项目级覆盖用户级。
 
-每次对话会按问题检索最多 3 个相关技能，只把名称和说明放进上下文。需要完整步骤时，模型再调用 `skill`。
+命令行把全部技能的名称和说明放进系统提示。指定 `--skill` 时，再把该技能正文附在任务后面。
 
-当前项目里有：`project_brief`、`code_review`、`code_analysis`、`browser`、`shell_script`、`rag_lookup`、`oem3_page`、`docx`、`pdf`、`xlsx`、`pg_query`。各技能的用法见文末。
+网页按勾选提交，避免没选的技能影响判断：
+
+- 勾了哪些，请求里就只有这些技能的说明和正文。模型再调用没勾选的技能会被拒绝。
+- 一个都不勾，系统提示不列技能清单。只按当前问题附上检索到的少量候选（最多 3 个名称和说明）。需要完整步骤时，模型再调用 `skill`，这时才提交那一个技能的正文。
+
+当前项目里有：`project_brief`、`code_review`、`code_analysis`、`java_code`、`browser`、`shell_script`、`rag_lookup`、`oem3_page`、`oem3_layout`、`docx`、`pdf`、`xlsx`、`pg_query`、`sql_tongji`、`valuation`。各技能的用法见文末。
 
 自定义子 Agent 放在工作区的 `agents/*.md`，或用户技能目录旁边的 `agents/*.md`。`explore`、`plan`、`general` 这三个名字保留给内置类型。
 
@@ -149,13 +153,12 @@ Shell 不允许管道、重定向、命令替换，也不允许 `sudo`、`rm` �
 }
 ```
 
-`postgres` 只提供 `query`，暴露给模型的名字是 `mcp__postgres__query`。它执行一条只读 SQL，连接使用进程环境里的 `DATABASE_URL`，或 `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`。连接串不要写进 `.mcp.json`。服务启动时不连数据库，第一次查询才连接。
+`postgres` 只提供 `query`，暴露给模型的名字是 `mcp__postgres__query`。连接固定读项目根目录的 `databases.json`（`myAgent/databases.json`），用其中 `active` 指向的那一条。这个文件不在工作区里。模型不要 `read_file`、`list_files` 或搜索它，直接提交 SQL。连接串不要写进 `.mcp.json`，也不要写进对话。服务启动时不连数据库，第一次查询才连接。设置页保存数据库时写的也是这个文件。
 
 只允许一条 `SELECT`、`WITH`、`SHOW`、`EXPLAIN`、`TABLE` 或 `VALUES`。写入语句在连库前拒绝。语句超时 20 秒，最多返回 100 行。`default` 即可调用，`plan` 不能调用 MCP，启动时也不要加 `--no-mcp`。查库步骤由 `pg_query` 技能规定。
 
 ```bash
 python3 -m pip install "psycopg[binary]"
-export DATABASE_URL=postgresql://用户:密码@主机:5432/数据库名
 python -m agent_runtime.cli --skill pg_query "列出 public 下的表"
 ```
 
@@ -183,7 +186,8 @@ Playwright 只把这些工具交给模型：`browser_navigate`、`browser_snapsh
 | `agent_runtime/workspace.py` | 工作区读写、搜索、Shell |
 | `agent_runtime/mcp.py` | MCP 连接和工具路由 |
 | `agent_runtime/postgres_mcp.py` | 只读 PostgreSQL MCP |
-| `agent_runtime/pg.py` | 只读 SQL 校验和执行 |
+| `agent_runtime/pg.py` | 只读 SQL 校验和执行；连接读项目根目录的 `databases.json` |
+| `databases.json` | 数据库列表和当前选中的库，不在工作区 |
 | `agent_runtime/browser.py` | 页面稳定后截图，以及归档上一轮日志 |
 | `providers.json` | 模型服务：id、显示名、接口、模型名、密钥 |
 | `agent_runtime/config.py` | 常量、权限模式，以及读取 `providers.json` |
@@ -195,9 +199,9 @@ Playwright 只把这些工具交给模型：`browser_navigate`、`browser_snapsh
 
 ## 技能怎么用
 
-指定技能有三种方式：命令行加 `--skill 名称`，REPL 里输入 `/skill 名称 任务`，HTTP 请求体里加 `"skill": "名称"`。不指定时，对话会按问题检索最相关的技能。
+指定技能有三种方式：命令行加 `--skill 名称`，REPL 里输入 `/skill 名称 任务`，网页勾选后由请求体里的 `"skill"` 提交。命令行不指定时，系统提示仍包含全部技能，并按问题再附上少量候选。网页不勾选时不提交技能清单，只附上检索到的候选。
 
-页面上的权限固定为 `default`。要跑命令的技能请用命令行的 `--accept-edits`。
+网页任务使用设置里保存的权限。要跑命令的技能需要 `accept-edits`。
 
 ### project_brief
 
@@ -241,7 +245,7 @@ python -m agent_runtime.cli --skill browser "打开 https://example.com 并说�
 
 ### shell_script
 
-把脚本先写进工作区，再用一条命令执行，并报告退出码。`run_shell` 不能带换行、管道、重定向或 `bash -c`。需要 `accept-edits`，不能用 `fork`。
+把脚本先写进工作区，再用一条命令执行，并报告退出码。需要 `accept-edits`，不能用 `fork`。
 
 ```bash
 python -m agent_runtime.cli --accept-edits --skill shell_script "写一个脚本，打印当前目录下的 py 文件数量"
@@ -290,12 +294,19 @@ python -m agent_runtime.cli --accept-edits --log-model --max-rounds 99 --skill x
 
 ### pg_query
 
-用一条只读 SQL 查询 PostgreSQL。模型调用 `mcp__postgres__query`。连接放在 `DATABASE_URL`（`postgresql://用户:密码@主机:5432/数据库名`），或者 `PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`。写入语句会在连库前拒绝。`default` 即可调用；`plan` 不能调用 MCP，也不能用 `fork`。缺少驱动时，技能会在 `accept-edits` 下安装 `psycopg[binary]`。
+用一条只读 SQL 查询 PostgreSQL。模型调用 `mcp__postgres__query`。连接来自 `myAgent/databases.json` 里当前选中的库，不要在工作区查找这个文件。写入语句会在连库前拒绝。`default` 即可调用；`plan` 不能调用 MCP，也不能用 `fork`。缺少驱动时，技能会在 `accept-edits` 下安装 `psycopg[binary]`。
 
 ```bash
-export DATABASE_URL=postgresql://用户:密码@主机:5432/数据库名
 python -m agent_runtime.cli --skill pg_query "列出 public 下的表"
 ```
+
+### sql_tongji
+
+按账号和接口统计 `component_log` 的调用次数。模型只提交技能里那一条只读 SQL，把开始日和结束日换成具体日期。用户没给时间范围时先问，不要改 SQL 重试。连接同样来自 `myAgent/databases.json`，不要读取该文件。网页上要勾选 `sql_tongji`；提示里出现「估值」或 `/property/evaluate` 也不会改去跑 `valuation`。
+
+### valuation
+
+按城市、区县、地址和面积调用固定房产估值接口。只通过 `skills/valuation/scripts/evaluate.py` 请求。网页上没勾选 `valuation` 时，不把该技能发给模型，模型也不能改调它。命令行会在全部技能列表里看到它，要用时加 `--skill valuation`。
 
 ## 本地大模型（MLX + Hugging Face）
 
